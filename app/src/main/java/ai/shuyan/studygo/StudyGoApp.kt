@@ -1,0 +1,365 @@
+package ai.shuyan.studygo
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import ai.shuyan.studygo.core.debug.DebugLog
+import ai.shuyan.studygo.core.motion.SgMotion
+import ai.shuyan.studygo.core.voice.VoiceHub
+import ai.shuyan.studygo.data.AppPrefs
+import ai.shuyan.studygo.data.lesson.DemoLessons
+import ai.shuyan.studygo.data.lesson.LessonFactory
+import ai.shuyan.studygo.data.lesson.LessonGenerator
+import ai.shuyan.studygo.data.lesson.LessonPack
+import ai.shuyan.studygo.data.mistake.MistakeRecord
+import ai.shuyan.studygo.data.mistake.MistakeStore
+import ai.shuyan.studygo.data.provider.ProviderStore
+import ai.shuyan.studygo.feature.board.BlackboardScreen
+import ai.shuyan.studygo.feature.chat.ChatScreen
+import ai.shuyan.studygo.feature.chat.ChatViewModel
+import ai.shuyan.studygo.feature.debug.DebugSheet
+import ai.shuyan.studygo.feature.debug.DebugSnapshot
+import ai.shuyan.studygo.feature.debug.RenderLabSheet
+import ai.shuyan.studygo.feature.lesson.LessonScreen
+import ai.shuyan.studygo.feature.mistakes.MistakesScreen
+import ai.shuyan.studygo.feature.profile.ProfileScreen
+import ai.shuyan.studygo.feature.settings.ProvidersScreen
+import ai.shuyan.studygo.ui.design.SgBackdropGlow
+import ai.shuyan.studygo.ui.icon.SgGlyph
+import ai.shuyan.studygo.ui.nav.SgBottomBar
+import ai.shuyan.studygo.ui.nav.SgTab
+import ai.shuyan.studygo.ui.theme.SgBoardPaletteId
+import ai.shuyan.studygo.ui.theme.SgThemeId
+import ai.shuyan.studygo.ui.toast.SgToastHost
+import ai.shuyan.studygo.ui.toast.rememberSgToastState
+import kotlinx.coroutines.launch
+
+private val TABS = listOf(
+    SgTab(label = "即时问答", glyph = SgGlyph.Chat),
+    SgTab(label = "授课", glyph = SgGlyph.Play),
+    SgTab(label = "错题本", glyph = SgGlyph.Book),
+    SgTab(label = "我的", glyph = SgGlyph.Person)
+)
+
+const val TAB_ASK = 0
+const val TAB_LESSON = 1
+const val TAB_MISTAKES = 2
+const val TAB_PROFILE = 3
+
+@Composable
+fun StudyGoApp(
+    appTheme: SgThemeId,
+    boardPalette: SgBoardPaletteId,
+    prefs: AppPrefs,
+    store: ProviderStore,
+    selectedTab: Int,
+    onTabSelected: (Int) -> Unit,
+    onAppThemeSelected: (SgThemeId) -> Unit,
+    onBoardPaletteSelected: (SgBoardPaletteId) -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    val toastState = rememberSgToastState()
+    val mistakeStore = remember { MistakeStore(context) }
+    val mistakes by mistakeStore.items.collectAsState()
+    val chatViewModel: ChatViewModel = viewModel(factory = ChatViewModel.factory(prefs, store, context.applicationContext))
+    val chatState by chatViewModel.state.collectAsState()
+    val bundle by store.bundle.collectAsState()
+
+    var showProviders by remember { mutableStateOf(false) }
+    var showDebug by remember { mutableStateOf(false) }
+    var showRenderLab by remember { mutableStateOf(false) }
+    var boardLessonId by remember { mutableStateOf<String?>(null) }
+    var generatedPack by remember { mutableStateOf<LessonPack?>(null) }
+    var generating by remember { mutableStateOf(false) }
+    val appScope = rememberCoroutineScope()
+    val voiceHub = remember { VoiceHub(context = context, store = store) }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { voiceHub.release() }
+    }
+    var devMode by remember { mutableStateOf(prefs.devMode) }
+    var nickname by remember { mutableStateOf(prefs.nickname) }
+    var personaId by remember { mutableStateOf(prefs.personaId) }
+    var personaVersion by remember { mutableStateOf(0) }
+    val personas = remember(personaId, personaVersion) { prefs.personas() }
+
+    LaunchedEffect(bundle) { chatViewModel.refreshConfig() }
+
+    val providerLabel = bundle.activeProvider()?.let { provider ->
+        provider.name + " · " + (bundle.activeModel()?.label ?: "无模型")
+    } ?: "未配置"
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(listOf(scheme.surface, scheme.surfaceContainerLow)))
+    ) {
+        SgBackdropGlow()
+
+        if (showProviders) {
+            ProvidersScreen(
+                store = store,
+                onBack = { showProviders = false },
+                onChanged = { chatViewModel.refreshConfig() },
+                onToast = { toastState.show(it) }
+            )
+        } else {
+            Column(modifier = Modifier.fillMaxSize()) {
+                AnimatedContent(
+                    targetState = selectedTab,
+                    transitionSpec = {
+                        val forward = targetState > initialState
+                        val enter = fadeIn(tween(SgMotion.FAST)) +
+                            slideInHorizontally(tween(SgMotion.STANDARD, easing = SgMotion.Enter)) {
+                                if (forward) it / 14 else -it / 14
+                            }
+                        val exit = fadeOut(tween(SgMotion.FAST)) +
+                            slideOutHorizontally(tween(SgMotion.STANDARD, easing = SgMotion.Exit)) {
+                                if (forward) -it / 14 else it / 14
+                            }
+                        enter togetherWith exit
+                    },
+                    modifier = Modifier.weight(1f),
+                    label = "tabContent"
+                ) { tab ->
+                    when (tab) {
+                        TAB_ASK -> ChatScreen(
+                            state = chatState,
+                            onSend = chatViewModel::send,
+                            onStop = chatViewModel::stop,
+                            onDismissError = chatViewModel::dismissError,
+                            onOpenSettings = { onTabSelected(TAB_PROFILE) },
+                            onOpenProviders = { showProviders = true },
+                            onNewSession = chatViewModel::newSession,
+                            onSwitchSession = chatViewModel::switchSession,
+                            onDeleteSession = chatViewModel::deleteSession,
+                            onNotify = { toastState.show(it) }
+                        )
+
+                        TAB_LESSON -> LessonScreen(
+                            onStartLesson = { id ->
+                                generatedPack = null
+                                boardLessonId = id
+                            },
+                            generating = generating,
+                            onGenerateLesson = { topic ->
+                                if (!chatState.ready) {
+                                    toastState.show("先配好服务商和模型再备课")
+                                } else {
+                                    generating = true
+                                    appScope.launch {
+                                        LessonGenerator(store).generate(topic)
+                                            .onSuccess { pack ->
+                                                generatedPack = pack
+                                                toastState.show("备课完成：" + pack.script.title)
+                                            }
+                                            .onFailure { error ->
+                                                toastState.show(error.message ?: "备课失败")
+                                            }
+                                        generating = false
+                                    }
+                                }
+                            },
+                            onOpenMistakes = { onTabSelected(TAB_MISTAKES) },
+                            onComingSoon = { toastState.show(it) }
+                        )
+
+                        TAB_MISTAKES -> MistakesScreen(
+                            items = mistakes,
+                            onRemove = { mistakeStore.remove(it) },
+                            onClearAll = {
+                                mistakeStore.clear()
+                                toastState.show("错题本已清空")
+                            },
+                            onRetryLesson = { record ->
+                                generatedPack = LessonFactory.fromMistake(record)
+                                boardLessonId = "retry"
+                                toastState.show("开始重练：" + record.lessonTitle)
+                            },
+                            onGoAsk = { onTabSelected(TAB_ASK) },
+                            onComingSoon = { toastState.show(it) }
+                        )
+
+                        else -> ProfileScreen(
+                            appTheme = appTheme,
+                            boardPalette = boardPalette,
+                            nickname = nickname,
+                            personaId = personaId,
+                            personas = personas,
+                            providerLabel = providerLabel,
+                            devMode = devMode,
+                            onAppThemeSelected = onAppThemeSelected,
+                            onBoardPaletteSelected = onBoardPaletteSelected,
+                            onNicknameChanged = { value ->
+                                prefs.nickname = value
+                                nickname = value
+                                toastState.show(if (value.isBlank()) "已清除昵称" else "称呼已更新")
+                            },
+                            onPersonaSelected = { value ->
+                                prefs.personaId = value
+                                personaId = value
+                                chatViewModel.refreshConfig()
+                                val name = prefs.personas().firstOrNull { it.id == value }?.name ?: value
+                                toastState.show("人格： " + name)
+                            },
+                            onSavePersona = { persona ->
+                                prefs.saveCustomPersona(persona)
+                                personaVersion++
+                                personaId = persona.id
+                                prefs.personaId = persona.id
+                                chatViewModel.refreshConfig()
+                                toastState.show("已保存人格：" + persona.name)
+                            },
+                            onDeletePersona = { id ->
+                                prefs.deleteCustomPersona(id)
+                                personaVersion++
+                                personaId = prefs.personaId
+                                chatViewModel.refreshConfig()
+                                toastState.show("已删除该人格")
+                            },
+                            onOpenProviders = { showProviders = true },
+                            onToggleDevMode = {
+                                prefs.devMode = !devMode
+                                devMode = prefs.devMode
+                                toastState.show(if (devMode) "开发者面板已开启" else "开发者面板已关闭")
+                            },
+                            onOpenDebug = { showDebug = true }
+                        )
+                    }
+                }
+
+                val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+                SgBottomBar(
+                    tabs = TABS,
+                    selectedIndex = selectedTab,
+                    onSelect = { tab ->
+                        haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                        onTabSelected(tab)
+                    }
+                )
+            }
+        }
+
+        SgToastHost(
+            state = toastState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 152.dp)
+        )
+    }
+
+    val activePack: LessonPack? = generatedPack
+    if (activePack != null || boardLessonId != null) {
+        val isChemistry = boardLessonId == "chemistry"
+        BlackboardScreen(
+            script = activePack?.script
+                ?: if (isChemistry) DemoLessons.chemistry else DemoLessons.freeBody,
+            practice = activePack?.practice
+                ?: if (isChemistry) DemoLessons.chemistryPractice else DemoLessons.practice,
+            onSpeak = { voiceHub.speak(it) },
+            onStopSpeaking = { voiceHub.stop() },
+            onWrongAnswer = { item ->
+                mistakeStore.add(
+                    MistakeRecord(
+                        id = item.id + "-" + System.currentTimeMillis(),
+                        lessonTitle = activePack?.script?.title
+                            ?: if (isChemistry) DemoLessons.chemistry.title else DemoLessons.freeBody.title,
+                        prompt = item.prompt,
+                        explanation = item.explanation,
+                        answer = item.answer
+                    )
+                )
+                toastState.show("已收进错题本")
+            },
+            onExit = {
+                voiceHub.stop()
+                boardLessonId = null
+                generatedPack = null
+            },
+            onFinished = { correct, total ->
+                voiceHub.stop()
+                boardLessonId = null
+                toastState.show("下课：答对 " + correct + "/" + total + "，错题已记下")
+            }
+        )
+    }
+
+    // 返回键：逐层退（黑板 → 设置页 → 子 tab → 退出应用）
+    androidx.activity.compose.BackHandler(
+        enabled = boardLessonId != null || generatedPack != null || showDebug || showRenderLab ||
+            selectedTab != TAB_ASK
+    ) {
+        when {
+            boardLessonId != null || generatedPack != null -> {
+                voiceHub.stop()
+                boardLessonId = null
+                generatedPack = null
+            }
+
+            showRenderLab -> showRenderLab = false
+            showDebug -> showDebug = false
+            else -> onTabSelected(TAB_ASK)
+        }
+    }
+
+    if (showRenderLab) {
+        RenderLabSheet(onDismiss = { showRenderLab = false })
+    }
+
+    if (showDebug) {
+        DebugSheet(
+            snapshot = DebugSnapshot(
+                model = chatState.providerName + " · " + chatState.modelName,
+                baseUrl = bundle.activeProvider()?.baseUrl.orEmpty(),
+                hasKey = bundle.activeProvider()?.hasKey == true,
+                totalTokens = chatState.usage.totalTokens,
+                messageCount = chatState.messages.size,
+                streaming = chatState.streaming
+            ),
+            onClearLog = {
+                DebugLog.clear()
+                toastState.show("日志已清空")
+            },
+            onClearChat = {
+                chatViewModel.clear()
+                toastState.show("对话已清空")
+            },
+            onSimulateError = {
+                chatViewModel.simulateError()
+                showDebug = false
+            },
+            onVisualTest = { label ->
+                DebugLog.log("LAB", "visual test request: " + label)
+                showDebug = false
+                showRenderLab = true
+            },
+            onDismiss = { showDebug = false }
+        )
+    }
+}

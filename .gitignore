@@ -1,0 +1,20 @@
+# Gradle / 构建产物
+.gradle/
+build/
+app/build/
+.kotlin/
+
+# 本机配置（含 SDK 绝对路径，务必不要提交）
+local.properties
+
+# 打包产物：APK 请走 GitHub Releases
+dist/*.apk
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+
+# 本机素材缓存
+_npcache/
+_skills/
