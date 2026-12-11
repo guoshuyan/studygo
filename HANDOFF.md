@@ -1,7 +1,7 @@
 ﻿# StudyGo 交接文档（v1.0.0）
 
 > 项目：**StudyGo** — AI 可视化教学 Android 应用
-> 包名 `ai.shuyan.studygo` · 版本 **1.0.1** · minSdk 29 (Android 10) / targetSdk 37
+> 包名 `ai.shuyan.studygo` · 版本 **1.0.2** · minSdk 29 (Android 10) / targetSdk 37
 > 工程目录：`<PROJECT_ROOT>` · SDK：`<ANDROID_SDK>` · 交付：`dist/StudyGo-1.0.0.apk`
 > 最后更新：2026-12-11（1.0.1：渲染层重做 + 板书复刻 aha-tutor）
 
@@ -282,4 +282,37 @@ DeepSeek 文档：https://api-docs.deepseek.com/zh-cn/api/
 - \left( \right) 只摆符号不缩放；\sqrt[3]{} 的根指数不排；\mathbf 下标不继承粗体
 - 荧光笔未做 aha 的「整块扫过」动画（data-now），等真机配色验证后再定
 - 板书节奏参数（55ms/字、缩放 0.85）只做过数学核对，真机观感可能要微调 —— 改 BoardTiming.kt 顶部常量即可
+
+
+---
+
+## 14. 1.0.2 变更（滚动 bug + 举手提问 + 提问记录）
+
+### 修的 bug：板书每段开始就「跳回顶部」
+
+- 根因两处：① `followWriting` 里 `alignTop = position.op == 0` —— 每段开头（老师开口那一刻）都会把当前行强行对齐到顶边，等于整块板子被拽上去；② 目标行在视野**上方**时也会无条件 `animateScrollToItem(index)`，直接跳走。
+- 现在：只有**主动跳段 / 重讲这一段 / 上一步**才置 `seekAlign = true` 并对齐到顶；正常书写只允许「掉出下沿 → 最小距离下滚」，永不主动上滚。
+
+### 举手提问（不只是重讲）
+
+| 文件 | 职责 |
+|---|---|
+| `feature/board/BoardTutor.kt`（新） | 带课堂语境的一次问答：`ask(store, persona, lessonTitle, stepIndex, stepSay, question, onDelta)`，返回 `Reply(text, ok)`；提示词 = `SgPrompt.BASE` + 人格 + 「你正讲到第 N 段…他举手提问」那一段 |
+| `feature/board/BlackboardScreen.kt` | 举手面板加输入框 + 发送 + 流式回答卡；暂停/恢复时间轴 |
+| `data/qa/QaStore.kt`（新） | 提问记录持久化（SharedPreferences + JSON，最多 300 条） |
+
+- **节奏控制**：时间轴从 `frame - startedAt` 改成**累加式** `elapsed += frame - lastFrame`，只在 `!paused` 时累加 → 开面板/等回答期间 `position` 完全冻结，答完「继续讲」从冻住处接着写，不丢时间、不回段首。
+- 落库字段：`lessonTitle / stepIndex / stepSay（当时的讲课语境）/ question / answer / at`，成功失败都记一条（失败时 answer 是错误文案）。
+
+### 提问记录页
+
+- `feature/history/QaHistoryScreen.kt`（新，420 行）：倒序列表 + 按课程胶囊筛选 + 回答折叠展开（默认 6 行）+ 单条删除（二次确认）+ 清空 + 空态。
+- 入口：`ProfileScreen` 的「学习记录 / 提问记录」行（显示条数）；路由在 `StudyGoApp`（`showQaHistory` 覆盖层 + BackHandler 逐层退）。
+
+### 1.0.2 遗留
+
+- 回答卡是纯文本渲染，回答里的 `$$...$$` 会按原文露出（没接公式渲染器）
+- `VoiceHub` 没有暂停接口：打开举手面板时当前那句旁白会继续念完
+- 每次提问新建一个 `ChatClient`（一次性 TLS 握手，问答场景可接受）
+- 提问提示词暂时放在 `BoardTutor.prompt()`，没进 `SgPrompt.kt`
 

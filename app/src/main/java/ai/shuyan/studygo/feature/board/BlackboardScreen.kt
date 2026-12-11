@@ -1,5 +1,12 @@
 package ai.shuyan.studygo.feature.board
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -20,7 +28,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -32,6 +42,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -42,12 +54,20 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import ai.shuyan.studygo.core.motion.SgMotion
+import ai.shuyan.studygo.data.AppPrefs
 import ai.shuyan.studygo.data.lesson.BoardOp
 import ai.shuyan.studygo.data.lesson.BoardScript
 import ai.shuyan.studygo.data.lesson.PracticeItem
 import ai.shuyan.studygo.data.lesson.PracticeSet
+import ai.shuyan.studygo.data.provider.ProviderStore
+import ai.shuyan.studygo.data.qa.BoardQa
+import ai.shuyan.studygo.data.qa.QaStore
+import ai.shuyan.studygo.ui.icon.SgGlyph
+import ai.shuyan.studygo.ui.icon.SgGlyphIcon
 import ai.shuyan.studygo.ui.theme.LocalBoardColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.random.Random
 
 /**
@@ -69,6 +89,9 @@ fun BlackboardScreen(
     onWrongAnswer: (PracticeItem) -> Unit = {},
     onExit: () -> Unit,
     onFinished: (correctCount: Int, total: Int) -> Unit,
+    qaStore: QaStore,
+    store: ProviderStore,
+    prefs: AppPrefs,
     modifier: Modifier = Modifier
 ) {
     val board = LocalBoardColors.current
@@ -84,6 +107,19 @@ fun BlackboardScreen(
     var answered by remember(script) { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     var voiceOn by remember { mutableStateOf(true) }
     var handsUp by remember { mutableStateOf(false) }
+    // 只有「主动跳回某段」才把那一行对齐到顶端；正常「继续」绝不许把板子往上拽
+    var seekAlign by remember(script) { mutableStateOf(false) }
+
+    // 举手提问：草稿 + 已发出的那一问 + 流式回答（面板关掉再开，答案还在）
+    var draft by remember(script) { mutableStateOf("") }
+    var askedQuestion by remember(script) { mutableStateOf("") }
+    var askAnswer by remember(script) { mutableStateOf("") }
+    var askFailed by remember(script) { mutableStateOf(false) }
+    var asking by remember(script) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    // 时间轴要不要走：举手面板开着，或者答案还没回来，都冻在这儿（已写出来的内容留着）
+    val paused = rememberUpdatedState(handsUp || asking)
 
     // 每段的时长只跟脚本和「开不开语音」有关
     val timings = remember(script, voiceOn) { script.steps.map { stepTiming(it, voiceOn) } }
@@ -98,15 +134,59 @@ fun BlackboardScreen(
         if (voiceOn) onSpeak(current.say)
         val skipped = skipToken
         delay(BoardTiming.LEAD_IN_MS)
-        var startedAt = 0L
-        withFrameNanos { startedAt = it }
+        // 用累加而不是「当前帧 - 起跑帧」：举手提问把时间轴冻住时，暂停的那段时间一帧也不该算进进度，
+        // 恢复之后从冻住的地方接着写，不回到段首（elapsed 才是「已经走过多久」）。
         var elapsed = 0
+        var lastFrame = withFrameNanos { it }
         while (true) {
             val frame = withFrameNanos { it }
-            elapsed = ((frame - startedAt) / 1_000_000L).toInt()
+            if (!paused.value) {
+                elapsed += ((frame - lastFrame) / 1_000_000L).toInt().coerceAtLeast(0)
+            }
+            lastFrame = frame
             if (skipToken != skipped) elapsed = clock.totalMs
             position = clock.positionAt(elapsed)
             if (elapsed >= clock.totalMs) break
+        }
+    }
+
+    // 发问：把当前段的语境一起交给 BoardTutor，回答流式写回面板，成败都落一条记录
+    val sendQuestion: () -> Unit = {
+        val text = draft.trim()
+        // 空输入不发；上一次还在等答案时也不并发第二条
+        if (text.isNotEmpty() && !asking) {
+            val atStep = stepIndex
+            val sayAtStep = script.steps.getOrNull(atStep)?.say.orEmpty()
+            val lessonTitle = script.title
+            draft = ""
+            askedQuestion = text
+            askAnswer = ""
+            askFailed = false
+            asking = true
+            scope.launch {
+                val reply = BoardTutor.ask(
+                    store = store,
+                    persona = prefs.activePersona(),
+                    lessonTitle = lessonTitle,
+                    stepIndex = atStep,
+                    stepSay = sayAtStep,
+                    question = text,
+                    onDelta = { delta -> askAnswer = askAnswer + delta }
+                )
+                askAnswer = reply.text
+                askFailed = !reply.ok
+                asking = false
+                qaStore.add(
+                    BoardQa(
+                        id = "qa-" + System.currentTimeMillis(),
+                        lessonTitle = lessonTitle,
+                        stepIndex = atStep,
+                        stepSay = sayAtStep,
+                        question = text,
+                        answer = reply.text
+                    )
+                )
+            }
         }
     }
 
@@ -129,18 +209,20 @@ fun BlackboardScreen(
     val activeIndex = items.lastIndex
     val bucket = (position.progress * 3f).toInt()
 
-    // 让正在写的那一行留在视野里：整体上滚，不翻页
-    LaunchedEffect(activeIndex, bucket) {
+    // 让正在写的那一行留在视野里：只有掉出下沿才最小距离下滚；主动跳段才对齐到顶
+    LaunchedEffect(activeIndex, bucket, seekAlign) {
         if (activeIndex < 0) return@LaunchedEffect
         withFrameNanos { }
         withFrameNanos { }
+        val align = seekAlign
         followWriting(
             listState = listState,
             index = activeIndex,
             topPad = with(density) { 8.dp.roundToPx() },
             bottomPad = with(density) { 56.dp.roundToPx() },
-            alignTop = position.op == 0
+            alignTop = align
         )
+        if (align) seekAlign = false
     }
     LaunchedEffect(showingPractice) {
         if (!showingPractice) return@LaunchedEffect
@@ -165,48 +247,169 @@ fun BlackboardScreen(
                 onDismissRequest = { handsUp = false },
                 containerColor = board.surface
             ) {
-                Column(Modifier.padding(horizontal = 22.dp).padding(bottom = 28.dp)) {
-                    Text(
-                        text = "举手",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = board.chalk
-                    )
+                Column(
+                    Modifier
+                        .verticalScroll(rememberScrollState())
+                        .imePadding()
+                        .padding(horizontal = 22.dp)
+                        .padding(bottom = 28.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        SgGlyphIcon(glyph = SgGlyph.Chat, size = 18.dp, tint = board.accent)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "举手",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = board.chalk
+                        )
+                    }
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "没听懂？可以让老师重讲这一段，或者跳回任意一段。板书是同一块黑板，往回跳只是回到那一步的状态。",
+                        text = "开口问一句，也可以让老师重讲这一段、跳回任意一段。举手期间板书停在这一步，问完再往下走。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = board.chalkDim
                     )
                     Spacer(Modifier.height(14.dp))
+
+                    // 提问条：风格照 ChatScreen 的输入条，配色换成黑板
                     Surface(
-                        onClick = {
-                            handsUp = false
-                            replayToken++
-                        },
-                        shape = CircleShape,
-                        color = board.accent,
-                        contentColor = board.surface
+                        shape = MaterialTheme.shapes.extraLarge,
+                        color = board.chalk.copy(alpha = 0.08f),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(start = 18.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            ai.shuyan.studygo.ui.icon.SgGlyphIcon(
-                                glyph = ai.shuyan.studygo.ui.icon.SgGlyph.Refresh,
-                                size = 14.dp,
-                                tint = board.surface
+                            Box(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                                if (draft.isEmpty()) {
+                                    Text(
+                                        text = "问老师一句，比如「这里为什么合力是零？」",
+                                        style = BoardVisual.chalkStyle(BoardVisual.caption, board.chalkDim),
+                                        color = board.chalkDim
+                                    )
+                                }
+                                BasicTextField(
+                                    value = draft,
+                                    onValueChange = { draft = it },
+                                    textStyle = BoardVisual.chalkStyle(BoardVisual.body, board.chalk)
+                                        .copy(color = board.chalk),
+                                    cursorBrush = SolidColor(board.accent),
+                                    maxLines = 4,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            val canSend = draft.isNotBlank() && !asking
+                            val sendAlpha by animateFloatAsState(
+                                targetValue = if (canSend) 1f else 0.35f,
+                                animationSpec = tween(SgMotion.FAST, easing = SgMotion.Enter),
+                                label = "boardAskSend"
                             )
-                            Spacer(Modifier.width(6.dp))
-                            Text("重讲这一段", style = MaterialTheme.typography.labelLarge)
+                            Surface(
+                                onClick = { if (canSend) sendQuestion() },
+                                shape = CircleShape,
+                                color = board.accent.copy(alpha = sendAlpha),
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    SgGlyphIcon(
+                                        glyph = if (asking) SgGlyph.Chat else SgGlyph.Send,
+                                        size = 17.dp,
+                                        tint = board.surface
+                                    )
+                                }
+                            }
                         }
                     }
-                    Spacer(Modifier.height(14.dp))
+
+                    // 老师的回答：边收边显示，失败时换成错误文案（同一块位置，不闪屏）
+                    AnimatedVisibility(
+                        visible = asking || askAnswer.isNotEmpty(),
+                        enter = fadeIn(tween(SgMotion.STANDARD, easing = SgMotion.Enter)) +
+                            expandVertically(tween(SgMotion.STANDARD, easing = SgMotion.Enter)),
+                        exit = fadeOut(tween(SgMotion.FAST)) + shrinkVertically(tween(SgMotion.FAST))
+                    ) {
+                        Column {
+                            Spacer(Modifier.height(12.dp))
+                            if (askedQuestion.isNotEmpty()) {
+                                Text(
+                                    text = "你问：" + askedQuestion,
+                                    style = BoardVisual.chalkStyle(BoardVisual.caption, board.accent),
+                                    color = board.accent
+                                )
+                                Spacer(Modifier.height(8.dp))
+                            }
+                            Surface(
+                                shape = MaterialTheme.shapes.large,
+                                color = board.chalk.copy(alpha = 0.06f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = when {
+                                        asking && askAnswer.isEmpty() -> "老师在想…"
+                                        asking -> askAnswer + " ▍"
+                                        else -> askAnswer
+                                    },
+                                    style = BoardVisual.chalkStyle(
+                                        BoardVisual.body,
+                                        if (askFailed) board.underline else board.chalk
+                                    ),
+                                    color = if (askFailed) board.underline else board.chalk,
+                                    modifier = Modifier.padding(14.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        SheetAction(
+                            text = "继续讲",
+                            glyph = SgGlyph.Play,
+                            filled = true,
+                            onClick = { handsUp = false },
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        SheetAction(
+                            text = "重讲这一段",
+                            glyph = SgGlyph.Refresh,
+                            onClick = {
+                                handsUp = false
+                                seekAlign = true
+                                replayToken++
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (stepIndex < script.steps.lastIndex) {
+                        Spacer(Modifier.height(8.dp))
+                        SheetAction(
+                            text = "跳过这段",
+                            glyph = SgGlyph.ChevronRight,
+                            onClick = {
+                                handsUp = false
+                                showingPractice = false
+                                stepIndex++
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        text = "跳回哪一段（从那里重新讲）",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = board.chalkDim
+                    )
+                    Spacer(Modifier.height(8.dp))
                     script.steps.forEachIndexed { index, item ->
                         Surface(
                             onClick = {
                                 handsUp = false
                                 showingPractice = false
                                 stepIndex = index
+                                seekAlign = true
                                 replayToken++
                             },
                             shape = MaterialTheme.shapes.medium,
@@ -217,12 +420,23 @@ fun BlackboardScreen(
                             },
                             modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
                         ) {
-                            Text(
-                                text = (index + 1).toString() + ". " + item.say.take(24),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = board.chalk,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                SgGlyphIcon(
+                                    glyph = if (index == stepIndex) SgGlyph.Play else SgGlyph.ChevronRight,
+                                    size = 13.dp,
+                                    tint = if (index == stepIndex) board.accent else board.chalkDim
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = (index + 1).toString() + ". " + item.say.take(24),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = board.chalk,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
                     }
                 }
@@ -341,6 +555,7 @@ fun BlackboardScreen(
                                 stepIndex > 0 -> {
                                     // 回到上一段的状态：位置挪回去，板上前面的内容不动
                                     stepIndex--
+                                    seekAlign = true
                                     replayToken++
                                 }
                             }
@@ -479,6 +694,10 @@ private suspend fun followWriting(
     val anchor = info.visibleItemsInfo.firstOrNull() ?: return
     val item = info.visibleItemsInfo.firstOrNull { it.index == index }
     if (item == null) {
+        // 目标在视野上方（刚切段、板子还停在下面）时绝不能滚过去，
+        // 否则每讲一句就把整块板子拽回顶部 —— 1.0.2 修的就是这个。
+        val aboveViewport = index < anchor.index
+        if (aboveViewport && !alignTop) return
         listState.animateScrollToItem(index)
         return
     }
@@ -487,7 +706,7 @@ private suspend fun followWriting(
     val delta = when {
         alignTop -> item.offset - topEdge
         item.offset + item.size > bottomEdge -> item.offset + item.size - bottomEdge
-        item.offset < topEdge -> item.offset - topEdge
+        // 正常书写只允许往下跟，不主动上滚
         else -> 0
     }
     if (delta == 0) return
@@ -570,6 +789,39 @@ private fun PracticeView(
                     )
                 }
             }
+        }
+    }
+}
+
+/** 举手里的一颗药丸按钮：图标 + 文字，配色只走黑板色。 */
+@Composable
+private fun SheetAction(
+    text: String,
+    glyph: SgGlyph,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    filled: Boolean = false
+) {
+    val board = LocalBoardColors.current
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (filled) board.accent else board.chalk.copy(alpha = 0.10f),
+        contentColor = if (filled) board.surface else board.chalk,
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SgGlyphIcon(
+                glyph = glyph,
+                size = 14.dp,
+                tint = if (filled) board.surface else board.chalk
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(text, style = MaterialTheme.typography.labelLarge)
         }
     }
 }

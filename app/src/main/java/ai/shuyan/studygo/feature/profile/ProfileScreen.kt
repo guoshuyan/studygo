@@ -64,6 +64,8 @@ fun ProfileScreen(
     onOpenProviders: () -> Unit,
     onToggleDevMode: () -> Unit,
     onOpenDebug: () -> Unit,
+    onOpenQaHistory: () -> Unit,
+    qaCount: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -108,6 +110,20 @@ fun ProfileScreen(
                     }
                     SgGlyphIcon(glyph = SgGlyph.ChevronRight, size = 16.dp, tint = scheme.onSurfaceVariant)
                 }
+            }
+        }
+
+        Spacer(Modifier.height(SgSpace.section))
+        SgEnter(2) {
+            Column {
+                SgSectionLabel(text = "学习记录")
+                Spacer(Modifier.height(12.dp))
+                SettingRow(
+                    glyph = SgGlyph.Quote,
+                    title = "提问记录",
+                    value = if (qaCount > 0) qaCount.toString() + " 条" else "暂无",
+                    onClick = onOpenQaHistory
+                )
             }
         }
 

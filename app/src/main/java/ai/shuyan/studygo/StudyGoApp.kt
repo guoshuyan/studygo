@@ -39,12 +39,14 @@ import ai.shuyan.studygo.data.lesson.LessonPack
 import ai.shuyan.studygo.data.mistake.MistakeRecord
 import ai.shuyan.studygo.data.mistake.MistakeStore
 import ai.shuyan.studygo.data.provider.ProviderStore
+import ai.shuyan.studygo.data.qa.QaStore
 import ai.shuyan.studygo.feature.board.BlackboardScreen
 import ai.shuyan.studygo.feature.chat.ChatScreen
 import ai.shuyan.studygo.feature.chat.ChatViewModel
 import ai.shuyan.studygo.feature.debug.DebugSheet
 import ai.shuyan.studygo.feature.debug.DebugSnapshot
 import ai.shuyan.studygo.feature.debug.RenderLabSheet
+import ai.shuyan.studygo.feature.history.QaHistoryScreen
 import ai.shuyan.studygo.feature.lesson.LessonScreen
 import ai.shuyan.studygo.feature.mistakes.MistakesScreen
 import ai.shuyan.studygo.feature.profile.ProfileScreen
@@ -87,6 +89,8 @@ fun StudyGoApp(
     val toastState = rememberSgToastState()
     val mistakeStore = remember { MistakeStore(context) }
     val mistakes by mistakeStore.items.collectAsState()
+    val qaStore = remember { QaStore(context) }
+    val boardQa by qaStore.items.collectAsState()
     val chatViewModel: ChatViewModel = viewModel(factory = ChatViewModel.factory(prefs, store, context.applicationContext))
     val chatState by chatViewModel.state.collectAsState()
     val bundle by store.bundle.collectAsState()
@@ -94,6 +98,7 @@ fun StudyGoApp(
     var showProviders by remember { mutableStateOf(false) }
     var showDebug by remember { mutableStateOf(false) }
     var showRenderLab by remember { mutableStateOf(false) }
+    var showQaHistory by remember { mutableStateOf(false) }
     var boardLessonId by remember { mutableStateOf<String?>(null) }
     var generatedPack by remember { mutableStateOf<LessonPack?>(null) }
     var generating by remember { mutableStateOf(false) }
@@ -248,7 +253,9 @@ fun StudyGoApp(
                                 devMode = prefs.devMode
                                 toastState.show(if (devMode) "开发者面板已开启" else "开发者面板已关闭")
                             },
-                            onOpenDebug = { showDebug = true }
+                            onOpenDebug = { showDebug = true },
+                            onOpenQaHistory = { showQaHistory = true },
+                            qaCount = boardQa.size
                         )
                     }
                 }
@@ -282,6 +289,9 @@ fun StudyGoApp(
                 ?: if (isChemistry) DemoLessons.chemistry else DemoLessons.freeBody,
             practice = activePack?.practice
                 ?: if (isChemistry) DemoLessons.chemistryPractice else DemoLessons.practice,
+            qaStore = qaStore,
+            store = store,
+            prefs = prefs,
             onSpeak = { voiceHub.speak(it) },
             onStopSpeaking = { voiceHub.stop() },
             onWrongAnswer = { item ->
@@ -313,7 +323,7 @@ fun StudyGoApp(
     // 返回键：逐层退（黑板 → 设置页 → 子 tab → 退出应用）
     androidx.activity.compose.BackHandler(
         enabled = boardLessonId != null || generatedPack != null || showDebug || showRenderLab ||
-            selectedTab != TAB_ASK
+            showQaHistory || selectedTab != TAB_ASK
     ) {
         when {
             boardLessonId != null || generatedPack != null -> {
@@ -322,10 +332,15 @@ fun StudyGoApp(
                 generatedPack = null
             }
 
+            showQaHistory -> showQaHistory = false
             showRenderLab -> showRenderLab = false
             showDebug -> showDebug = false
             else -> onTabSelected(TAB_ASK)
         }
+    }
+
+    if (showQaHistory) {
+        QaHistoryScreen(qaStore = qaStore, onBack = { showQaHistory = false })
     }
 
     if (showRenderLab) {
