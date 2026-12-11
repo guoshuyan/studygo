@@ -85,6 +85,19 @@ object Formula {
         }
     }
 
+    /**
+     * 只读：表达式里是否出现某个变量名（用来判断横轴是 x 还是 t）。
+     * 后面不能紧跟字母/数字/下划线（theta 不算 t、x1 不算 x），
+     * 前面只挡字母和下划线（2t、0.5*t 这种隐式乘号要算命中），
+     * 这样 sqrt 里的 t、exp 里的 x 也不会被误判。
+     */
+    fun mentions(source: String, varName: String): Boolean {
+        val text = normalize(source)
+        if (text.isEmpty() || varName.isEmpty()) return false
+        val name = Regex.escape(varName)
+        return Regex("(?<![A-Za-z_])" + name + "(?![A-Za-z0-9_])").containsMatchIn(text)
+    }
+
     /** 双变量编译：隐函数 F(x, y) 用。 */
     fun compilePair(source: String, first: String, second: String): ((Float, Float) -> Float)? {
         ensureLicense()

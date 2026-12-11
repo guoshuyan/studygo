@@ -19,8 +19,8 @@ android {
         applicationId = "ai.shuyan.studygo"
         minSdk = 29
         targetSdk = 37
-        versionCode = 10
-        versionName = "1.0.0"
+        versionCode = 11
+        versionName = "1.0.1"
     }
 
     compileOptions {

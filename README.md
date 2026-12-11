@@ -6,7 +6,7 @@ StudyGo 是一个本地优先（local-first）的 AI 学习客户端：接上任
 
 学科内容**不用 WebView，全部原生 Canvas / Compose 绘制**：公式、函数图、分子结构、受力图、流程图、动画演示。
 
-- 包名 `ai.shuyan.studygo` · 版本 `1.0.0` · minSdk 29（Android 10）· targetSdk 37
+- 包名 `ai.shuyan.studygo` · 版本 `1.0.1` · minSdk 29（Android 10）· targetSdk 37
 - 单模块 :app · Kotlin 2.4.20 · Jetpack Compose（BOM 2026.09.00）· AGP 9.4.0
 
 ---
@@ -42,6 +42,7 @@ StudyGo 是一个本地优先（local-first）的 AI 学习客户端：接上任
 - **AI 现场备课**：模型只输出结构化 `BoardScript` JSON（不输出图形），板书渲染、判分全在本地做 —— 渐进式下发省 token
 - **粉笔书写**：逐字 52ms / 字、标点停顿、粉笔光标，可跳过书写、上一步、举手重讲本段
 - **板书动作**：标题 / 正文 / 要点 / 公式 / 高亮块 / 下划线 / **波浪线** / **手绘圈选**（路径逐笔生长）
+- **板书版式对齐 dsh-aha-tutor**：荧光笔只压文字**下半截**（行高 60%~92%、半透明）、**先把这句话写完再落笔圈画**（underline 260ms / highlight 300ms / wave 520ms / circle 600ms）、**一整块黑板连续书写不分页**（上一步=回退位置重写，不是翻页）、旁白变成板下字幕、字号层级 28/38 · 23/32 · 19/30 与原版一致
 - **课堂语音**：分段 TTS 念讲稿
 - **课中出题**：选择题 / 数值题，本地判分，答错落错题本
 - **错题重练**：错题 → 本地生成一节 3 段重练课（不耗 token）
@@ -50,9 +51,9 @@ StudyGo 是一个本地优先（local-first）的 AI 学习客户端：接上任
 
 | 块 | kind | 实现 |
 |---|---|---|
-| 公式 | `formula` | 自写 LaTeX 子集解析（`\frac`、上下标、`\text`、希腊字母…）→ 行内元素排版，分式上下两层 |
-| 函数图 | `plot` | mXparser 求值 + Canvas 描线；网格、刻度、轴箭头、多曲线；单指拖动 / 双指缩放 / 复位；支持显式 `y=f(x)`、**参数方程**、**极坐标**、**隐函数等值线** |
-| 分子式 | `mol` | SMILES → 链/环几何（真角度），2D / 3D（正交投影 + 拖动旋转） |
+| 公式 | `formula` | 自写 LaTeX 子集（`\frac/\dfrac`、嵌套上下标、`\text{中文}`、`\overline/\vec/\mathbf/\mathrm`、希腊字母…）→ 行内元素排版，分式上下两层 |
+| 函数图 | `plot` | mXparser 求值 + Canvas 描线；**自适应视窗**（按数据包围盒 + 0 吸附，时间轴自动从 t=0 起）+ **轴标签跟随表达式**（`v = 2t+1` 就是 v-t 图）+ 曲线严格裁剪在轴框内；支持显式 `y=f(x)`、**参数方程**、**极坐标**、**隐函数等值线**；拖动 / 双指缩放 / 复位回自适应 |
+| 分子式 | `mol` | SMILES → 2D 骨架式（键线不穿字、双/三键、芳香内侧线）+ 3D 球棍模型（球面高光、深度排序、**双轴拖动旋转**）；**按 CPK 惯例给元素上色**（C 深灰 / H 白 / O 红 / N 蓝 / S 黄 / P 橙 / 卤素绿），元素符号颜色由底色对比度自动选，黑板深底也清晰 |
 | 受力图 | `fbd` | 斜面几何 + 物块按倾角旋转 + G/N/f 三箭头（方向按法线算） |
 | 流程图 | `flow` / `mermaid` / `mindmap` | 解析 `A[标签] --> B[标签]` → 拓扑分层 + 贝塞尔连线 + 箭头 |
 | 动画演示 | `anim` | 原生 Compose 动画模板（抛物线运动 / 简谐振动 / 斜面力的分解） |
@@ -65,7 +66,7 @@ y = 2x + 1
 ```
 ```
 ```sg:mol
-{"smiles":"CCO"}
+CCO
 ```
 ```
 独立公式直接 `$$x^2+1$$`；其余文字走 Markdown。
@@ -94,7 +95,7 @@ y = 2x + 1
 ```bash
 ./gradlew assembleDebug        # 调试包（用于看 logcat 标签 SgDebug）
 ./gradlew assembleRelease      # 正式包：R8 + shrinkResources（约 4.4MB）
-./gradlew testDebugUnitTest    # JVM 单元测试（解析器/分块/布局/数据模型/格式化，共 52 例）
+./gradlew testDebugUnitTest    # JVM 单元测试（解析/分块/布局/分子模型/格式化，共 57 例）
 ```
 
 产物：`app/build/outputs/apk/release/app-release.apk`
@@ -136,6 +137,7 @@ app/src/main/java/ai/shuyan/studygo/
 ## 已知限制
 
 - 函数图签名只支持单变量表达式；隐函数用等值线采样，极近相切的地方可能断线
+- 行内公式 `$...$` 仍按纯文本（行间 `$$...$$` 与 `sg:formula` 围栏才是渲染块）
 - 分子式是伪 3D（绕 Y 轴正交投影），没有构象搜索
 - 流程图/思维导图支持分层有向图，不支持子图（subgraph）语法
 - 手写体未打包（板书用衬线体），如需手写感可自行加一份中文手写体子集

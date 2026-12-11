@@ -22,6 +22,8 @@ import androidx.compose.ui.unit.dp
 import ai.shuyan.studygo.core.debug.DebugLog
 import ai.shuyan.studygo.data.lesson.BoardOp
 import ai.shuyan.studygo.feature.board.BoardOpView
+import ai.shuyan.studygo.feature.board.BoardVisual
+import ai.shuyan.studygo.feature.board.OpReveal
 import ai.shuyan.studygo.ui.render.SgBlockView
 import ai.shuyan.studygo.ui.theme.LocalBoardColors
 
@@ -122,10 +124,17 @@ fun RenderLabSheet(onDismiss: () -> Unit) {
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         val darkBoard = board.surface.luminance() < 0.5f
-                        BoardOpSample(BoardOp.TYPE_WAVE, "wave：波浪下划线，强调这句话", darkBoard)
-                        BoardOpSample(BoardOp.TYPE_CIRCLE, "circle：手绘圈，圈出重点结论", darkBoard)
-                        BoardOpSample(BoardOp.TYPE_HIGHLIGHT, "highlight：荧光笔底色", darkBoard)
+                        BoardOpSample(BoardOp.TYPE_TITLE, "title：标题的荧光笔跟着字一起长", darkBoard)
+                        BoardOpSample(BoardOp.TYPE_WAVE, "wave：波浪下划线，写完字才画线", darkBoard)
+                        BoardOpSample(BoardOp.TYPE_CIRCLE, "circle：手绘圈（这里是画到一半）", darkBoard, stroke = 0.55f)
+                        BoardOpSample(BoardOp.TYPE_HIGHLIGHT, "highlight：荧光笔只压文字下半截", darkBoard, stroke = 0.7f)
                         BoardOpSample(BoardOp.TYPE_UNDERLINE, "underline：直线下划线", darkBoard)
+                        BoardOpSample(BoardOp.TYPE_PARAGRAPH, "光标：写到一半的样子", darkBoard, typing = true)
+                        Text(
+                            text = "节奏：55ms/字 · 标点 ×3.5 · 段末 450ms · 强调笔画 260~600ms",
+                            style = BoardVisual.chalkStyle(BoardVisual.caption, board.chalkDim),
+                            color = board.chalkDim
+                        )
                     }
                 }
             }
@@ -148,13 +157,19 @@ fun RenderLabSheet(onDismiss: () -> Unit) {
     }
 }
 
-/** 板书动作预览的一行：写完的样子（visibleChars 传满）。 */
+/**
+ * 板书动作预览的一行。[stroke] 是强调笔画的进度：1 是写完的样子，0.55 是笔画画到一半；
+ * [typing] 传 true 则停在「字写到一半 + 光标」的状态。
+ */
 @Composable
-private fun BoardOpSample(type: String, text: String, darkBoard: Boolean) {
+private fun BoardOpSample(type: String, text: String, darkBoard: Boolean, stroke: Float = 1f, typing: Boolean = false) {
     BoardOpView(
         op = BoardOp("lab-" + type, type, text),
-        visibleChars = text.length,
-        showChalk = false,
+        reveal = OpReveal(
+            chars = if (typing) text.length / 2 else text.length,
+            stroke = if (typing) 0f else stroke,
+            cursor = typing
+        ),
         darkTheme = darkBoard
     )
 }

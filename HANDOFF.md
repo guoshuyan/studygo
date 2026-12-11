@@ -1,15 +1,15 @@
-# StudyGo 交接文档（v1.0.0）
+﻿# StudyGo 交接文档（v1.0.0）
 
 > 项目：**StudyGo** — AI 可视化教学 Android 应用
-> 包名 `ai.shuyan.studygo` · 版本 **1.0.0** · minSdk 29 (Android 10) / targetSdk 37
+> 包名 `ai.shuyan.studygo` · 版本 **1.0.1** · minSdk 29 (Android 10) / targetSdk 37
 > 工程目录：`<PROJECT_ROOT>` · SDK：`<ANDROID_SDK>` · 交付：`dist/StudyGo-1.0.0.apk`
-> 最后更新：2026-12-11 22:58（1.0.0 打包会话）
+> 最后更新：2026-12-11（1.0.1：渲染层重做 + 板书复刻 aha-tutor）
 
 ---
 
 ## 0. 一句话现状
 
-全链路可用、52 个 JVM 单测全绿、release 包 4.4MB 已产出：
+全链路可用、57 个 JVM 单测全绿、release 包约 4.4MB 已产出：
 **聚合服务商 → 流式聊天（Markdown + 样式标签 + 多会话持久化 + Token 金额）→ AI 现场备课 → 全屏黑板（粉笔逐字/波浪线/手绘圈选/语音）→ 练习判分 → 错题入库 → 错题重练**，
 学科渲染层全原生（公式、函数图含参数方程/极坐标/隐函数、分子式 2D/3D、受力图、真分层流程图、原生动画块）。
 **WebView 已彻底移除**（代码与 assets 一并删除）。
@@ -28,7 +28,7 @@
 ```powershell
 .\gradlew.bat --no-daemon --console=plain assembleDebug        # 调试包，看 logcat 标签 SgDebug
 .\gradlew.bat --no-daemon --console=plain assembleRelease      # 正式包（R8+shrinkResources+debug 签名）≈4.4MB
-.\gradlew.bat --no-daemon --console=plain testDebugUnitTest    # 52 个 JVM 单测
+.\gradlew.bat --no-daemon --console=plain testDebugUnitTest    # 57 个 JVM 单测
 .\gradlew.bat --no-daemon --console=plain :app:compileDebugKotlin   # 只编译，排错最快（约 2min）
 ```
 
@@ -67,7 +67,7 @@ app/src/main/java/ai/shuyan/studygo/
    ├─ theme/（4 套界面 + 4 套黑板配色）design/SgUi.kt  icon/SgGlyphIcon.kt  nav/SgBottomBar.kt
    ├─ toast/SgToast.kt  provider/ProviderLogo.kt
    └─ render/  ★渲染层：SgBlockView（唯一入口）、NativeRenderers、Formula、PlotModel、FlowGraph、SgAnimView
-app/src/test/java/ai/shuyan/studygo/   52 个 JVM 单测（解析器/分块/布局/数据模型/Markdown/格式化）
+app/src/test/java/ai/shuyan/studygo/   57 个 JVM 单测（解析/分块/布局/分子模型/Markdown/格式化）
 ```
 
 ---
@@ -106,9 +106,9 @@ app/src/test/java/ai/shuyan/studygo/   52 个 JVM 单测（解析器/分块/布�
 
 | kind | 实现文件 | 要点 |
 |---|---|---|
-| `formula` | NativeRenderers | 自写 LaTeX 子集解析（`\frac`、上下标、`\text`、希腊字母）→ 分式上下两层 |
-| `plot` | PlotModel + NativePlot | mXparser 求值；4 种输入：`y=f(x)`、`x=cos(3t), y=sin(2t)`、`r=1+cos(theta)`、隐式 `x^2+y^2=4`（marching squares 200×200）。采样上限 401/641/721 点，`remember(payload)` 只算一次 |
-| `mol` | NativeRenderers | SMILES → 30° 锯齿链 / 六元环；2D/3D 切换 + 拖动旋转 |
+| `formula` | **TexParser.kt** | 自写 LaTeX 子集：`\frac/\dfrac`、**嵌套上下标**、`\text{中文}`（文本模式，不再吐字面量）、`\overline/\vec/\mathbf/\mathrm/\left(\right)/\pm`；认不出的命令丢命令名留参数 |
+| `plot` | **PlotModel + PlotView.kt** | 4 种输入同上。**自适应视窗**（p3/p97 截断 + 10% padding + 0 吸附 + 时间轴 xMin=0）+ **轴标签跟随表达式**（`v = 2t+1` → v-t 图）；曲线唯一出路是 `clipRect`，不越框；拖动/缩放后复位回自适应 |
+| `mol` | **MoleculeModel + MoleculeView.kt** | SMILES 解析（分支/环闭合/芳香/`[Na+]`电荷/隐式氢）→ 2D 骨架式（键线两端收短、双三键、芳香内侧线）+ 3D 球棍（弹簧松弛、深度排序、**yaw+pitch 双轴拖动**）；**CPK 元素配色** + 元素字色由底色对比度自动选（修掉黑板「白圆白字」） |
 | `fbd` | NativeRenderers | 斜面几何 + 法线方向 N/G/f |
 | `mermaid`/`flow`/`mindmap` | FlowGraph | 解析 `A[标签] --> B[标签]`（含 `-->|标注|`、`graph TD/LR`、缩进树）→ DFS 剪回边 + 最长路径分层 + 贝塞尔+箭头；有环不崩；旧写法仍按竖排链 |
 | `anim` | SgAnimView | 3 模板：parabola 平抛 / shm 简谐振动 / decompose 斜面力分解；周期 = `SgMotion.BREATH * 3` |
@@ -239,3 +239,47 @@ Price(inputPerK, outputPerK)
 | ASR | `POST {base}/v1/tools/asr` | multipart `file`（16bit PCM WAV 或 Ogg Opus）→ `{request_id,text,duration_ms}` |
 
 DeepSeek 文档：https://api-docs.deepseek.com/zh-cn/api/
+## 13. 1.0.1 变更（渲染层重做 + 板书复刻）
+
+### 新增/重排的文件
+
+| 文件 | 职责 |
+|---|---|
+| `ui/render/TexParser.kt` | 公式解析与绘制（`Fx` 节点树 + `NativeFormula`），491 行 |
+| `ui/render/PlotView.kt` | 函数图绘制（`NativePlot`）：自适应视窗 + clipRect 裁剪 + 轴名 |
+| `ui/render/MoleculeModel.kt` | SMILES 解析 / 2D 布局 / 3D 松弛 / 投影（纯 Kotlin，可单测） |
+| `ui/render/MoleculeView.kt` | 2D 骨架式 + 3D 球棍（CPK 配色、按对比度选字色） |
+| `feature/board/BoardTiming.kt` | 板书节奏与位置状态机（StepClock / revealOf / splitSentences） |
+| `feature/board/BoardInk.kt` | 板书绘制（BoardOpView / 半高荧光笔 / 圈画笔画 / 光标 / 字幕） |
+
+`ui/render/NativeRenderers.kt` 现在只剩 `NativeForceDiagram`（108 行，与 1.0.0 逐字节一致，`git diff` 只有删除）。
+
+### 设计基准：dsh-aha-tutor（BaronCyrus/dsh-aha-tutor，MIT）
+
+只作只读参考（本地 %TEMP%\aha-tutor，不入库），复刻行为与视觉参数，代码全部 Kotlin 重写：
+
+| 行为 | 出处 | 我们的落点 |
+|---|---|---|
+| 每字 55ms；整段按旁白缩放 0.85（限 0.35~1.6）；预算夹 [450,7000] | core/board-script.js:347-439 | BoardTiming.kt |
+| mark 类固定预算：underline 260 / highlight 300 / wave 520 / circle 600 | core/board-script.js:370 | BoardTiming.strokeMs |
+| 荧光笔只压**行高 60%~92%**、左右各溢 3dp、alpha 0.62(浅)/0.45(深) | ui/styles.js:433-451 | BoardInk.kt |
+| **先写完再落笔**：atMs 小于 writeMs 时笔画进度恒为 0 | ui/board/player.js:138-159 | BoardTiming.revealOf |
+| 位置状态机 (step, op, 进度)，帧驱动而非逐字协程 | ui/board/Board.jsx:17-24 | BlackboardScreen（withFrameNanos） |
+| **整板连续书写**：所有 op 平铺，位置之后的 op 不进列表；上一步=回退位置 | ui/board/camera.js:33-39 | BlackboardScreen（LazyColumn + followWriting） |
+| 旁白不写板面，作为板下字幕 | ui/Classroom.jsx:561 | BlackboardScreen 字幕行 |
+
+### 刻意偏离 aha-tutor（有理由）
+
+1. 保留显式「继续」推进（VoiceHub.speak 没有逐句回调，自动进段会和真实语音脱钩）
+2. 图类 op 用 260ms 淡入而不是逐笔生长（原生渲染器不提供笔迹）
+3. 练习卡接在板尾同一块黑板里，不替换整块板
+4. 未复刻 svg/chart/table/code/col/page 等没有渲染器或与「不分页」冲突的类型
+
+### 1.0.1 遗留
+
+- 分子 3D 是「2D 起点 + 弹簧松弛」的像立体模型，非真实构象；稠环/大环可能交叉
+- 行内公式仍按纯文本（只有行间公式与 sg: 围栏是渲染块）
+- \left( \right) 只摆符号不缩放；\sqrt[3]{} 的根指数不排；\mathbf 下标不继承粗体
+- 荧光笔未做 aha 的「整块扫过」动画（data-now），等真机配色验证后再定
+- 板书节奏参数（55ms/字、缩放 0.85）只做过数学核对，真机观感可能要微调 —— 改 BoardTiming.kt 顶部常量即可
+

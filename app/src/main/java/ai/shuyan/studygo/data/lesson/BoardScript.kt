@@ -20,14 +20,24 @@ data class BoardStep(
     val ops: List<BoardOp>
 )
 
-/** t 取值：title / h / p / formula / highlight / underline / wave / circle / bullet / mol / plot / fbd / anim / mermaid / flow */
+/**
+ * t 取值：title / h / p / formula / highlight / underline / wave / circle / bullet / mol / plot / fbd / anim / mermaid / flow
+ *
+ * [at] 是「这句内容在第几句旁白念的时候写」，从 0 开始，对应 aha-tutor 的 op.at
+ * （src/core/board-script.js:179-194 的 syncOps：一段里只要有一个 op 带 at，其余按前值顺延，
+ * 用来把书写对齐到「念到哪写到哪」）。默认 -1 = 模型没指定，这一段按旁白总时长均匀推进。
+ */
 @Serializable
 data class BoardOp(
     val id: String,
     val t: String,
-    val text: String
+    val text: String,
+    val at: Int = AT_UNSYNCED
 ) {
     companion object {
+        /** 没有指定「归第几句」。 */
+        const val AT_UNSYNCED = -1
+
         const val TYPE_TITLE = "title"
         const val TYPE_HEADING = "h"
         const val TYPE_PARAGRAPH = "p"

@@ -1,74 +1,64 @@
 package ai.shuyan.studygo.feature.board
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import ai.shuyan.studygo.core.motion.SgMotion
 import ai.shuyan.studygo.data.lesson.BoardOp
 import ai.shuyan.studygo.data.lesson.BoardScript
 import ai.shuyan.studygo.data.lesson.PracticeItem
 import ai.shuyan.studygo.data.lesson.PracticeSet
-import ai.shuyan.studygo.ui.render.SgBlockView
 import ai.shuyan.studygo.ui.theme.LocalBoardColors
 import kotlinx.coroutines.delay
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * 黑板全屏：按 BoardScript 逐段推进。
- * 每段先用打字机写出 ops，再由用户点「继续」进入下一段（TTS 接入后由同一时间轴驱动）。
+ * 黑板全屏：一整块连续的黑板，从第一段写到最后一段，中间不分页、不清屏。
+ *
+ * 结构照 aha-tutor：
+ *  - 板上只有 ops，旁白做成板下的字幕（src/ui/Classroom.jsx:561 的 aha-caption），不压到板上；
+ *  - 播放位置是 (第几段, 第几个 op, 这个 op 的进度)，每个 op 露出多少由 [revealOf] 算，
+ *    「上一步 / 举手重讲」只是把位置挪回去——已经写过的内容留在板上，位置之后的自动隐形，
+ *    所以回退是「回到那一步的状态」，不是重开一页（ui/board/Board.jsx:17-24 visibilityOf）；
+ *  - 写不下就往下方长（LazyColumn + 跟随滚动），没有翻页按钮（用户点名项 3）。
  */
 @Composable
 fun BlackboardScreen(
@@ -82,47 +72,86 @@ fun BlackboardScreen(
     modifier: Modifier = Modifier
 ) {
     val board = LocalBoardColors.current
-    var stepIndex by remember { mutableStateOf(0) }
-    var showingPractice by remember { mutableStateOf(false) }
-    var answered by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    val darkBoard = board.surface.luminance() < 0.5f
+    val density = LocalDensity.current
+    val listState = rememberLazyListState()
+
+    var stepIndex by remember(script) { mutableIntStateOf(0) }
+    var replayToken by remember(script) { mutableIntStateOf(0) }
+    var skipToken by remember(script) { mutableIntStateOf(0) }
+    var position by remember(script) { mutableStateOf(BoardPosition(0, 0, 0f)) }
+    var showingPractice by remember(script) { mutableStateOf(false) }
+    var answered by remember(script) { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     var voiceOn by remember { mutableStateOf(true) }
-    var fastForward by remember { mutableStateOf(false) }
-    var writingDone by remember { mutableStateOf(false) }
-    var replayToken by remember { mutableIntStateOf(0) }
-    var showSteps by remember { mutableStateOf(false) }
     var handsUp by remember { mutableStateOf(false) }
-    val written = remember { androidx.compose.runtime.mutableStateListOf<WrittenOp>() }
 
-    val step = script.steps.getOrNull(stepIndex)
+    // 每段的时长只跟脚本和「开不开语音」有关
+    val timings = remember(script, voiceOn) { script.steps.map { stepTiming(it, voiceOn) } }
+    val timing = timings.getOrNull(stepIndex)
 
-    LaunchedEffect(stepIndex, voiceOn, replayToken) {
-        written.clear()
-        fastForward = false
-        writingDone = false
-        val current = step ?: return@LaunchedEffect
+    // 时间轴：一段跑完就停在原地等「继续」。切段/重讲 = 换 key 重跑这一段。
+    LaunchedEffect(script, stepIndex, replayToken) {
+        val current = script.steps.getOrNull(stepIndex) ?: return@LaunchedEffect
+        val currentTiming = timings.getOrNull(stepIndex) ?: return@LaunchedEffect
+        val clock = StepClock(stepIndex, currentTiming)
+        position = BoardPosition(stepIndex, 0, 0f)
         if (voiceOn) onSpeak(current.say)
-        if (!fastForward) delay(260)
-
-        current.ops.forEach { op ->
-            written.add(WrittenOp(op, 0))
-            val index = written.lastIndex
-            if (op.t in RICH_TYPES) {
-                if (!fastForward) delay(360)
-                written[index] = WrittenOp(op, op.text.length)
-            } else {
-                for (i in 1..op.text.length) {
-                    written[index] = WrittenOp(op, i)
-                    if (!fastForward) delay(chalkDelay(op.text[i - 1]))
-                }
-            }
-            if (!fastForward) delay(180)
+        val skipped = skipToken
+        delay(BoardTiming.LEAD_IN_MS)
+        var startedAt = 0L
+        withFrameNanos { startedAt = it }
+        var elapsed = 0
+        while (true) {
+            val frame = withFrameNanos { it }
+            elapsed = ((frame - startedAt) / 1_000_000L).toInt()
+            if (skipToken != skipped) elapsed = clock.totalMs
+            position = clock.positionAt(elapsed)
+            if (elapsed >= clock.totalMs) break
         }
-        writingDone = true
     }
 
-    androidx.compose.runtime.DisposableEffect(Unit) {
+    DisposableEffect(Unit) {
         onDispose { onStopSpeaking() }
     }
+
+    // 板上已经写出来的内容：所有段、所有 op 按顺序排，位置之后的隐形（不是删掉重排）
+    val items = remember(script, timings, position) {
+        val written = ArrayList<BoardItem>()
+        script.steps.forEachIndexed { index, step ->
+            val stepTiming = timings.getOrNull(index) ?: return@forEachIndexed
+            step.ops.forEachIndexed { opIndex, op ->
+                val reveal = revealOf(position, index, stepTiming, opIndex)
+                if (reveal.visible) written.add(BoardItem(key = index.toString() + ":" + opIndex, op = op, reveal = reveal))
+            }
+        }
+        written
+    }
+    val activeIndex = items.lastIndex
+    val bucket = (position.progress * 3f).toInt()
+
+    // 让正在写的那一行留在视野里：整体上滚，不翻页
+    LaunchedEffect(activeIndex, bucket) {
+        if (activeIndex < 0) return@LaunchedEffect
+        withFrameNanos { }
+        withFrameNanos { }
+        followWriting(
+            listState = listState,
+            index = activeIndex,
+            topPad = with(density) { 8.dp.roundToPx() },
+            bottomPad = with(density) { 56.dp.roundToPx() },
+            alignTop = position.op == 0
+        )
+    }
+    LaunchedEffect(showingPractice) {
+        if (!showingPractice) return@LaunchedEffect
+        withFrameNanos { }
+        withFrameNanos { }
+        val total = listState.layoutInfo.totalItemsCount
+        if (total > 0) listState.animateScrollToItem(total - 1)
+    }
+
+    val writing = timing != null && position.step == stepIndex && position.op < timing.ops.size
+    val caption = captionOf(position, script, timings)
 
     Box(
         modifier = modifier
@@ -144,7 +173,7 @@ fun BlackboardScreen(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "没听懂？可以让老师重讲这一段，或者跳回任意一段。",
+                        text = "没听懂？可以让老师重讲这一段，或者跳回任意一段。板书是同一块黑板，往回跳只是回到那一步的状态。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = board.chalkDim
                     )
@@ -251,54 +280,50 @@ fun BlackboardScreen(
                 )
             }
 
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp)
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(BoardVisual.OP_GAP)
             ) {
-                if (!showingPractice && step != null) {
-                    Text(
-                        text = step.say,
-                        style = MaterialTheme.typography.bodyLarge.copy(
-                            fontFamily = FontFamily.Serif,
-                            lineHeight = 28.sp
-                        ),
-                        color = board.chalkDim
+                items(count = items.size, key = { items[it].key }) { index ->
+                    val item = items[index]
+                    BoardOpView(
+                        op = item.op,
+                        reveal = item.reveal,
+                        darkTheme = darkBoard
                     )
-                    Spacer(Modifier.height(18.dp))
-                    val darkBoard = board.surface.luminance() < 0.5f
-                    written.forEachIndexed { index, item ->
-                        val writing = !writingDone && index == written.lastIndex &&
-                            item.chars < item.op.text.length
-                        BoardOpView(
-                            op = item.op,
-                            visibleChars = item.chars,
-                            showChalk = writing,
-                            darkTheme = darkBoard
-                        )
-                        Spacer(Modifier.height(12.dp))
+                }
+                if (showingPractice) {
+                    item(key = "practice") {
+                        Box(Modifier.padding(top = 18.dp)) {
+                            PracticeView(
+                                practice = practice,
+                                answers = answered,
+                                onAnswer = { item, correct ->
+                                    answered = answered + (item.id to correct)
+                                    if (!correct) onWrongAnswer(item)
+                                }
+                            )
+                        }
                     }
                 }
+            }
 
-                AnimatedVisibility(
-                    visible = showingPractice,
-                    enter = fadeIn(tween(SgMotion.STANDARD)) +
-                        slideInVertically(tween(SgMotion.STANDARD, easing = SgMotion.Enter)) { it / 8 },
-                    exit = fadeOut(tween(SgMotion.FAST))
-                ) {
-                    PracticeView(
-                        practice = practice,
-                        answers = answered,
-                        onAnswer = { item, correct ->
-                            answered = answered + (item.id to correct)
-                            if (!correct) onWrongAnswer(item)
-                        }
-                    )
-                }
-
-                Spacer(Modifier.height(24.dp))
+            // 旁白字幕：念到哪一句就显示哪一句（aha 的 aha-caption，Classroom.jsx:561）
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .padding(horizontal = 20.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = caption,
+                    style = BoardVisual.chalkStyle(BoardVisual.caption, board.chalkDim),
+                    color = board.chalkDim,
+                    textAlign = TextAlign.Center
+                )
             }
 
             Row(
@@ -313,7 +338,11 @@ fun BlackboardScreen(
                         onClick = {
                             when {
                                 showingPractice -> showingPractice = false
-                                stepIndex > 0 -> stepIndex--
+                                stepIndex > 0 -> {
+                                    // 回到上一段的状态：位置挪回去，板上前面的内容不动
+                                    stepIndex--
+                                    replayToken++
+                                }
                             }
                         },
                         shape = CircleShape,
@@ -399,9 +428,9 @@ fun BlackboardScreen(
                     }
                     Spacer(Modifier.width(8.dp))
                 }
-                if (!showingPractice && !writingDone) {
+                if (!showingPractice && writing) {
                     Surface(
-                        onClick = { fastForward = true },
+                        onClick = { skipToken++ },
                         shape = CircleShape,
                         color = board.chalk.copy(alpha = 0.10f),
                         contentColor = board.chalkDim
@@ -416,6 +445,54 @@ fun BlackboardScreen(
             }
         }
     }
+}
+
+/** 板上一个 op 及其此刻的露出量。key 用「段:序」，避免模型给重复 id 时列表崩。 */
+private data class BoardItem(val key: String, val op: BoardOp, val reveal: OpReveal)
+
+/** 此刻该显示哪一句旁白：跟着正在写的 op 走（op 的 at 决定它属于哪一句）。 */
+private fun captionOf(
+    position: BoardPosition,
+    script: BoardScript,
+    timings: List<StepTiming>
+): String {
+    val step = script.steps.getOrNull(position.step) ?: return ""
+    val timing = timings.getOrNull(position.step) ?: return step.say
+    val index = position.op.coerceIn(0, timing.ops.lastIndex.coerceAtLeast(0))
+    val sentence = timing.ops.getOrNull(index)?.sentence ?: -1
+    if (sentence < 0) return step.say
+    return timing.sentences.getOrNull(sentence) ?: step.say
+}
+
+/**
+ * 把正在写的那一行留在视野里：只有超出下沿才往下跟，回到某一段时对齐到它的开头。
+ * 这是 aha-tutor ui/board/camera.js:33-39 followShift 的最小滚动，换成 LazyColumn 的说法。
+ */
+private suspend fun followWriting(
+    listState: LazyListState,
+    index: Int,
+    topPad: Int,
+    bottomPad: Int,
+    alignTop: Boolean
+) {
+    val info = listState.layoutInfo
+    val anchor = info.visibleItemsInfo.firstOrNull() ?: return
+    val item = info.visibleItemsInfo.firstOrNull { it.index == index }
+    if (item == null) {
+        listState.animateScrollToItem(index)
+        return
+    }
+    val topEdge = info.viewportStartOffset + topPad
+    val bottomEdge = info.viewportEndOffset - bottomPad
+    val delta = when {
+        alignTop -> item.offset - topEdge
+        item.offset + item.size > bottomEdge -> item.offset + item.size - bottomEdge
+        item.offset < topEdge -> item.offset - topEdge
+        else -> 0
+    }
+    if (delta == 0) return
+    val scrolled = anchor.offset - info.viewportStartOffset
+    listState.animateScrollToItem(anchor.index, (scrolled + delta).coerceAtLeast(0))
 }
 
 @Composable
@@ -433,275 +510,6 @@ private fun ChalkDust() {
     }
 }
 
-private data class WrittenOp(val op: BoardOp, val chars: Int)
-
-private val RICH_TYPES = setOf(
-    BoardOp.TYPE_FORMULA,
-    BoardOp.TYPE_MOL,
-    BoardOp.TYPE_PLOT,
-    BoardOp.TYPE_FBD,
-    BoardOp.TYPE_ANIM,
-    BoardOp.TYPE_MERMAID,
-    BoardOp.TYPE_FLOW
-)
-
-/** 粉笔书写节奏：中文 52ms/字，标点停一下，换行更久。 */
-private fun chalkDelay(ch: Char): Long = when {
-    ch == '\n' -> 260L
-    ch in "，。、；：！？,.;:!?" -> 190L
-    ch == ' ' -> 90L
-    else -> 52L
-}
-
-/**
- * 板书单个动作的渲染。手绘类动作（wave / circle）不一次性画完，
- * 而是跟着 [visibleChars] 的逐字进度生长，和粉笔打字共用同一条时间轴。
- */
-@Composable
-internal fun BoardOpView(op: BoardOp, visibleChars: Int, showChalk: Boolean, darkTheme: Boolean) {
-    val board = LocalBoardColors.current
-    val typed = op.text.take(visibleChars)
-    val chalk = if (showChalk) "▍" else ""
-    when (op.t) {
-        BoardOp.TYPE_FORMULA -> SgBlockView(
-            kind = "formula", payload = op.text, darkTheme = darkTheme,
-            textColor = board.chalk, backgroundColor = board.surface
-        )
-
-        BoardOp.TYPE_MOL -> SgBlockView(
-            kind = "mol", payload = op.text, darkTheme = darkTheme,
-            textColor = board.chalk, backgroundColor = board.surface
-        )
-
-        BoardOp.TYPE_PLOT -> SgBlockView(
-            kind = "plot", payload = op.text, darkTheme = darkTheme,
-            textColor = board.chalk, backgroundColor = board.surface
-        )
-
-        BoardOp.TYPE_FBD -> SgBlockView(
-            kind = "fbd", payload = op.text, darkTheme = darkTheme,
-            textColor = board.chalk, backgroundColor = board.surface
-        )
-
-        BoardOp.TYPE_ANIM -> SgBlockView(
-            kind = "anim", payload = op.text, darkTheme = darkTheme,
-            textColor = board.chalk, backgroundColor = board.surface
-        )
-
-        BoardOp.TYPE_MERMAID -> SgBlockView(
-            kind = "mermaid", payload = op.text, darkTheme = darkTheme,
-            textColor = board.chalk, backgroundColor = board.surface
-        )
-
-        BoardOp.TYPE_FLOW -> SgBlockView(
-            kind = "flow", payload = op.text, darkTheme = darkTheme,
-            textColor = board.chalk, backgroundColor = board.surface
-        )
-        BoardOp.TYPE_TITLE -> Text(
-            text = typed + chalk,
-            style = MaterialTheme.typography.displaySmall.copy(
-                fontFamily = FontFamily.Serif,
-                fontWeight = FontWeight.Bold
-            ),
-            color = board.chalk
-        )
-
-        BoardOp.TYPE_HEADING -> Text(
-            text = typed + chalk,
-            style = MaterialTheme.typography.headlineSmall.copy(fontFamily = FontFamily.Serif),
-            color = board.chalk
-        )
-
-        BoardOp.TYPE_HIGHLIGHT -> Box {
-            Box(
-                Modifier
-                    .matchParentSize()
-                    .background(board.highlight.copy(alpha = 0.35f), RoundedCornerShape(4.dp))
-            )
-            // 高亮底随文字宽度伸展；matchParentSize 在 BoxScope 内有效
-            Text(
-                text = typed + chalk,
-                style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Serif),
-                color = board.chalk,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-            )
-        }
-
-        BoardOp.TYPE_UNDERLINE -> Text(
-            text = typed + chalk,
-            style = MaterialTheme.typography.titleMedium.copy(
-                fontFamily = FontFamily.Serif,
-                textDecoration = TextDecoration.Underline
-            ),
-            color = board.underline
-        )
-
-        // 波浪下划线：文字照常逐字出现，波浪线按住逐字进度从左往右画；
-        // 宽度取文字本身的固有宽度，波浪只在这句话底下画
-        BoardOp.TYPE_WAVE -> Column(Modifier.width(IntrinsicSize.Max)) {
-            Text(
-                text = typed + chalk,
-                style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Serif),
-                color = board.chalk
-            )
-            BoardWaveLine(
-                progress = typeProgress(op, visibleChars),
-                color = board.underline,
-                darkTheme = darkTheme
-            )
-        }
-
-        // 手绘圈选：文字逐字出现的同时，圈一笔一笔画上去
-        BoardOp.TYPE_CIRCLE -> BoardHandCircle(
-            progress = typeProgress(op, visibleChars),
-            color = board.underline,
-            darkTheme = darkTheme
-        ) {
-            Text(
-                text = typed + chalk,
-                style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Serif),
-                color = board.chalk
-            )
-        }
-
-        BoardOp.TYPE_BULLET -> Row(verticalAlignment = Alignment.Top) {
-            Box(
-                Modifier
-                    .padding(top = 9.dp)
-                    .size(6.dp)
-                    .background(board.accent, CircleShape)
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = typed + chalk,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontFamily = FontFamily.Serif,
-                    lineHeight = 26.sp
-                ),
-                color = board.chalk
-            )
-        }
-
-        else -> Text(
-            text = typed + chalk,
-            style = MaterialTheme.typography.bodyLarge.copy(
-                fontFamily = FontFamily.Serif,
-                lineHeight = 26.sp
-            ),
-            color = board.chalk
-        )
-    }
-}
-
-/** 逐字进度：wave / circle 的生长比例就是「已写字符 / 总字符」。 */
-private fun typeProgress(op: BoardOp, visibleChars: Int): Float =
-    if (op.text.isEmpty()) 1f else (visibleChars.toFloat() / op.text.length).coerceIn(0f, 1f)
-
-private fun lerpOffset(from: Offset, to: Offset, t: Float): Offset =
-    Offset(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t)
-
-/**
- * 手绘波浪下划线：整条正弦状贝塞尔的路径先算好，再按进度裁出左边已经写出来的那段，
- * 看上去就是粉笔从左往右一笔画过去。
- */
-@Composable
-private fun BoardWaveLine(progress: Float, color: Color, darkTheme: Boolean) {
-    Canvas(Modifier.fillMaxWidth().height(12.dp)) {
-        val p = progress.coerceIn(0f, 1f)
-        val width = size.width
-        if (p <= 0f || !width.isFinite() || width <= 0f) return@Canvas
-        val midY = size.height / 2f
-        val amp = size.height * 0.26f
-        val halfWave = 7.dp.toPx()
-        val path = Path().apply { moveTo(0f, midY) }
-        var x = 0f
-        var dir = -1f
-        while (x < width) {
-            val next = minOf(x + halfWave, width)
-            val hump = next - x
-            // 三次贝塞尔在 t=0.5 只到控制点高度的 3/4，所以控制点按 4/3 抬
-            val lift = amp * 1.33f * dir
-            path.cubicTo(x + hump / 3f, midY + lift, x + hump * 2f / 3f, midY + lift, next, midY)
-            x = next
-            dir = -dir
-        }
-        // 浅色纸面上同样的线宽看着更粗，收一点
-        val stroke = (if (darkTheme) 2.4f else 1.9f).dp.toPx()
-        clipRect(right = width * p) {
-            drawPath(path, color = color, style = Stroke(width = stroke, cap = StrokeCap.Round))
-        }
-    }
-}
-
-/**
- * 手绘圈选：椭圆上取 14 个锚点，用固定 seed 的半径扰动让圈不那么规整，
- * 再用闭合 Catmull-Rom（转三次贝塞尔）连成闭环；按进度一段一段落笔，收笔略微过头。
- */
-@Composable
-private fun BoardHandCircle(
-    progress: Float,
-    color: Color,
-    darkTheme: Boolean,
-    content: @Composable () -> Unit
-) {
-    Box {
-        Canvas(Modifier.matchParentSize()) {
-            val p = progress.coerceIn(0f, 1f)
-            val width = size.width
-            val height = size.height
-            if (p <= 0f || !width.isFinite() || width <= 0f || height <= 0f) return@Canvas
-            val inset = 5.dp.toPx()
-            val radiusX = width / 2f - inset
-            val radiusY = height / 2f - inset
-            if (radiusX <= 0f || radiusY <= 0f) return@Canvas
-            val centerX = width / 2f
-            val centerY = height / 2f
-            val n = 14
-            val random = Random(7) // 固定 seed：同一句话每次重画形状一致
-            val anchors = List(n) { i ->
-                val angle = 2f * PI.toFloat() * i / n - PI.toFloat() / 2f
-                val wobble = 0.94f + random.nextFloat() * 0.12f
-                Offset(centerX + cos(angle) * radiusX * wobble, centerY + sin(angle) * radiusY * wobble)
-            }
-            val path = Path().apply { moveTo(anchors[0].x, anchors[0].y) }
-
-            // 第 i 段 = anchors[i] → anchors[i+1] 的三次贝塞尔；t 小于 1 时只画前一段（收笔用）
-            fun addSegment(i: Int, t: Float) {
-                val prev = anchors[(i - 1 + n) % n]
-                val start = anchors[i % n]
-                val end = anchors[(i + 1) % n]
-                val next = anchors[(i + 2) % n]
-                val c1 = Offset(start.x + (end.x - prev.x) / 6f, start.y + (end.y - prev.y) / 6f)
-                val c2 = Offset(end.x - (next.x - start.x) / 6f, end.y - (next.y - start.y) / 6f)
-                if (t >= 1f) {
-                    path.cubicTo(c1.x, c1.y, c2.x, c2.y, end.x, end.y)
-                } else {
-                    // De Casteljau 截取前 t 段，收笔不会变成一条直线
-                    val a = lerpOffset(start, c1, t)
-                    val b = lerpOffset(c1, c2, t)
-                    val c = lerpOffset(c2, end, t)
-                    val d = lerpOffset(a, b, t)
-                    val e = lerpOffset(b, c, t)
-                    val tip = lerpOffset(d, e, t)
-                    path.cubicTo(a.x, a.y, d.x, d.y, tip.x, tip.y)
-                }
-            }
-
-            // 画满一圈再多 6%：收笔略微过头，像真的手画
-            val done = p * 1.06f * n
-            val fullSegments = done.toInt().coerceAtMost(n)
-            for (i in 0 until fullSegments) addSegment(i, 1f)
-            val rest = done - fullSegments
-            if (rest > 0.02f) addSegment(fullSegments, rest)
-
-            // 浅色纸面上同样的线宽看着更粗，收一点
-            val stroke = (if (darkTheme) 2.4f else 1.9f).dp.toPx()
-            drawPath(path, color = color, style = Stroke(width = stroke, cap = StrokeCap.Round))
-        }
-        Box(Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) { content() }
-    }
-}
-
 @Composable
 private fun PracticeView(
     practice: PracticeSet,
@@ -716,7 +524,7 @@ private fun PracticeView(
             Column {
                 Text(
                     text = item.prompt,
-                    style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Serif),
+                    style = BoardVisual.chalkStyle(BoardVisual.body, board.chalk),
                     color = board.chalk
                 )
                 Spacer(Modifier.height(10.dp))
@@ -735,7 +543,7 @@ private fun PracticeView(
                         ) {
                             Text(
                                 text = option.id.uppercase() + "  " + option.text,
-                                style = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Serif),
+                                style = BoardVisual.chalkStyle(BoardVisual.body, board.chalk),
                                 color = board.chalk,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)
                             )
@@ -757,7 +565,7 @@ private fun PracticeView(
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = (if (correct) "对了。" else "不对。") + item.explanation,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Serif),
+                        style = BoardVisual.chalkStyle(BoardVisual.caption, board.chalkDim),
                         color = if (correct) board.accent else board.underline
                     )
                 }
@@ -784,17 +592,14 @@ private fun NumberAnswer(enabled: Boolean, onSubmit: (String) -> Unit) {
                 if (input.isEmpty()) {
                     Text(
                         text = "填数字，例如 3",
-                        style = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Serif),
+                        style = BoardVisual.chalkStyle(BoardVisual.body, board.chalkDim),
                         color = board.chalkDim
                     )
                 }
                 BasicTextField(
                     value = input,
                     onValueChange = { if (enabled) input = it },
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                        fontFamily = FontFamily.Serif,
-                        color = board.chalk
-                    ),
+                    textStyle = BoardVisual.chalkStyle(BoardVisual.body, board.chalk).copy(color = board.chalk),
                     cursorBrush = SolidColor(board.accent),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()

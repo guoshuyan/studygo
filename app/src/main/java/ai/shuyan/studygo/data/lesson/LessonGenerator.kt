@@ -68,17 +68,23 @@ class LessonGenerator(private val store: ProviderStore) {
 只输出 JSON，不要解释、不要代码围栏。
 
 JSON 结构：
-{"title":"课程标题","steps":[{"id":"s1","say":"这一段要念的一句话（口语，40字内）","ops":[{"id":"o1","t":"title|h|p|bullet|formula|highlight|underline|wave|circle|mol|plot|fbd|anim","text":"内容"}]}],"practice":[{"id":"i1","kind":"choice|number","prompt":"题干","explanation":"解析","hints":[],"options":[{"id":"a","text":"选项"}],"answer":"b 或 数值字符串","tolerance":0.1}]}
+{"title":"课程标题","steps":[{"id":"s1","say":"这一段要念的话（口语，60字内，可以两三句）","ops":[{"id":"o1","t":"title|h|p|bullet|formula|highlight|underline|wave|circle|mol|plot|fbd|anim|mermaid|flow","text":"内容"}]}],"practice":[{"id":"i1","kind":"choice|number","prompt":"题干","explanation":"解析","hints":[],"options":[{"id":"a","text":"选项"}],"answer":"b 或 数值字符串","tolerance":0.1}]}
 
 规则：
-- 4 到 6 个 steps，每段 ops 2 到 4 个；先给直观现象，再给结论，最后给公式。
+- 6 到 10 个 steps，每段 ops 2 到 5 个，全课 ops 不超过 40 个。板书是从头写到尾的一整块黑板，不要另起一页、不要把标题重复写。
+- 先给直观现象，再给结论，最后给公式。
+- 顺序就是写字顺序，按「先把话说完整，再做强调」排：先用 p / h / bullet 写出那句话，再用 underline / wave / circle / highlight 单独强调其中最关键的一句。强调的 op 自己会先逐字写、再画笔画。
+- 每个 op 可以带 "at": 数字，表示这句话在念到第几句旁白时写（从 0 开始）；同一段里要么都带，要么都不带。
+- 一段里 circle 最多一个，anim 最多一个，wave / underline / highlight 合计不超过两个，别把整页都划满。
 - t=formula 的 text 必须是纯 LaTeX，不要美元符；公式里出现中文要包进 \text{}（例如 "F_{\text{合}} = ma"）。
 - t=mol 的 text 是 SMILES 字符串（化学课用）。
 - t=plot 的 text 是函数表达式（例如 "2x" 或 "x^2-2"），物理课画速度-时间或位移-时间图。
 - t=fbd 的 text 固定写 "incline"，会渲染成斜面受力示意图。
 - t=wave 的 text 是一句话，会被画上波浪下划线，用来强调这一节最该记住的那句。
-- t=circle 的 text 是一句结论，会被手绘圈圈出来，一段里最多用一个。
-- t=anim 的 text 写模板名，会播放一段会动的演示：parabola（平抛）、shm（简谐振动）、decompose（斜面上的力分解），一段最多一个。
+- t=circle 的 text 是一句结论，会被手绘圈圈出来。
+- t=anim 的 text 写模板名，会播放一段会动的演示：parabola（平抛）、shm（简谐振动）、decompose（斜面上的力分解）。
+- t=mermaid / t=flow 的 text 写 "graph TD; A[甲] --> B[乙]"，用来讲步骤或因果链。
+- p 的 text 不超过 60 字，其它文字类 op 不超过 30 字。
 - practice 出 2 题（1 道选择 + 1 道数值），answer 与 options.id 对应。
 """.trimIndent()
 
