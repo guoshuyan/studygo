@@ -225,7 +225,6 @@ private fun DrawScope.drawSkeleton(mol: Molecule, points: List<MolPoint>, dark: 
     if (points.isEmpty()) return
     val w = size.width
     val h = size.height
-    val pad = 26f
 
     val minX = points.minOf { it.x }
     val maxX = points.maxOf { it.x }
@@ -233,14 +232,16 @@ private fun DrawScope.drawSkeleton(mol: Molecule, points: List<MolPoint>, dark: 
     val maxY = points.maxOf { it.y }
     val spanX = (maxX - minX).coerceAtLeast(0.5f)
     val spanY = (maxY - minY).coerceAtLeast(0.5f)
-    // 拟合画布，同时限制键长上限，免得三个原子的乙醇被拉到占满整屏
+    val textSize = (minOf(w, h) * 0.085f).coerceIn(15f, 34f)
+    val bondWidth = (textSize * 0.15f).coerceAtLeast(2.2f)
+    // 边距要装得下原子标签半径，否则最外圈的 O/Na 会顶出画布
+    val pad = textSize * 1.35f + 4f
+    // 两轴同时拟合（不溢出），键长再限一个上限，免得三个原子的乙醇被拉满屏
     val scale = minOf((w - pad * 2f) / spanX, (h - pad * 2f) / spanY)
-        .coerceAtMost(h * 0.40f)
-        .coerceAtLeast(12f)
+        .coerceAtMost(h * 0.42f)
+        .coerceAtLeast(10f)
     val midX = (minX + maxX) / 2f
     val midY = (minY + maxY) / 2f
-    val textSize = (minOf(w, h) * 0.085f).coerceIn(15f, 36f)
-    val bondWidth = (textSize * 0.14f).coerceAtLeast(2.2f)
 
     fun screen(i: Int): Offset {
         val p = points[i]
@@ -277,8 +278,16 @@ private fun DrawScope.drawSkeleton(mol: Molecule, points: List<MolPoint>, dark: 
         return Offset(sx / ring.size, sy / ring.size)
     }
 
-    fun ringOf(a: Int, b: Int): List<Int>? = mol.rings.firstOrNull { r ->
-        r.size >= 3 && r.contains(a) && r.contains(b)
+    // 每条键「唯一的」所属环；稠环共享边同时属于两个环 → null（共享键只画一条线，也没有唯一内侧）
+    val bondRings: List<List<Int>?> = mol.bonds.map { bond ->
+        var solo: List<Int>? = null
+        var owners = 0
+        for (ring in mol.rings) {
+            if (ring.size < 3 || !ring.contains(bond.a) || !ring.contains(bond.b)) continue
+            owners++
+            if (owners == 1) solo = ring else break
+        }
+        if (owners == 1) solo else null
     }
 
     fun alternatingEdge(ring: List<Int>, a: Int, b: Int): Boolean {
@@ -291,26 +300,23 @@ private fun DrawScope.drawSkeleton(mol: Molecule, points: List<MolPoint>, dark: 
         return false
     }
 
-    // 1) 主键线
-    mol.bonds.forEach { bond ->
+    // 1) 主键线（链上的双键改画两条对称线，这里不画轴线）
+    mol.bonds.forEachIndexed { bi, bond ->
+        if (bond.order == 2 && bondRings[bi] == null && !bond.aromatic) return@forEachIndexed
         val from = screen(bond.a)
         val to = screen(bond.b)
-        val seg = trim(from, to, labelRadius(mol.atoms[bond.a]), labelRadius(mol.atoms[bond.b])) ?: return@forEach
+        val seg = trim(from, to, labelRadius(mol.atoms[bond.a]), labelRadius(mol.atoms[bond.b])) ?: return@forEachIndexed
         drawLine(ink, seg.first, seg.second, bondWidth, StrokeCap.Round)
     }
 
     // 2) 双键/三键的第二、三条线；芳香键按凯库勒式隔一条画在环内侧
-    mol.bonds.forEach { bond ->
-        val aromaticSingle = bond.aromatic && bond.order <= 1
-        val extras = when {
-            bond.order >= 3 -> 2
-            bond.order == 2 -> 1
-            aromaticSingle -> 1
-            else -> 0
-        }
-        if (extras == 0) return@forEach
-        val ring = ringOf(bond.a, bond.b)
-        if (aromaticSingle && ring != null && !alternatingEdge(ring, bond.a, bond.b)) return@forEach
+    val gap = bondWidth * 1.6f
+    mol.bonds.forEachIndexed { bi, bond ->
+        val ring = bondRings[bi]
+        val aromaticInner = bond.aromatic && bond.order <= 1 && ring != null &&
+            alternatingEdge(ring, bond.a, bond.b)
+        val isDouble = bond.order == 2
+        if (bond.order < 3 && !isDouble && !aromaticInner) return@forEachIndexed
 
         val from = screen(bond.a)
         val to = screen(bond.b)
@@ -319,42 +325,38 @@ private fun DrawScope.drawSkeleton(mol: Molecule, points: List<MolPoint>, dark: 
             to,
             labelRadius(mol.atoms[bond.a]) + textSize * 0.08f,
             labelRadius(mol.atoms[bond.b]) + textSize * 0.08f
-        ) ?: return@forEach
+        ) ?: return@forEachIndexed
         val dx = seg.second.x - seg.first.x
         val dy = seg.second.y - seg.first.y
         val len = sqrt(dx * dx + dy * dy)
-        if (len < 2f) return@forEach
+        if (len < 2f) return@forEachIndexed
         val nx = -dy / len
         val ny = dx / len
-        val gap = bondWidth * 1.5f
-        // 环内双键朝环心偏，链上双键固定偏一侧
-        val side = if (ring != null) {
+        // 环内的那条线一律朝环心内缩；共享键/链键没有唯一内侧，改画轴线两侧对称
+        val inward = if (ring != null) {
             val c = ringCenter(ring)
             val mx = (seg.first.x + seg.second.x) / 2f
             val my = (seg.first.y + seg.second.y) / 2f
             if ((c.x - mx) * nx + (c.y - my) * ny >= 0f) 1f else -1f
         } else {
-            1f
+            0f
         }
-        val w2 = bondWidth * 0.85f
-        if (extras == 1) {
+        val offsets: List<Float> = when {
+            bond.order >= 3 -> listOf(gap, -gap)
+            ring != null && (isDouble || aromaticInner) -> listOf(inward * gap)
+            isDouble -> listOf(gap * 0.5f, -gap * 0.5f)
+            else -> emptyList()
+        }
+        if (offsets.isEmpty()) return@forEachIndexed
+        val w2 = (if (offsets.size == 1) bondWidth * 0.85f else bondWidth * 0.7f).coerceAtLeast(1.4f)
+        offsets.forEach { offset ->
             drawLine(
                 ink,
-                Offset(seg.first.x + nx * gap * side, seg.first.y + ny * gap * side),
-                Offset(seg.second.x + nx * gap * side, seg.second.y + ny * gap * side),
+                Offset(seg.first.x + nx * offset, seg.first.y + ny * offset),
+                Offset(seg.second.x + nx * offset, seg.second.y + ny * offset),
                 w2,
                 StrokeCap.Round
             )
-        } else {
-            for (s in listOf(1f, -1f)) {
-                drawLine(
-                    ink,
-                    Offset(seg.first.x + nx * gap * s, seg.first.y + ny * gap * s),
-                    Offset(seg.second.x + nx * gap * s, seg.second.y + ny * gap * s),
-                    w2,
-                    StrokeCap.Round
-                )
-            }
         }
     }
 

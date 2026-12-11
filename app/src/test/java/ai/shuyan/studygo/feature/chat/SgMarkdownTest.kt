@@ -9,7 +9,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
@@ -79,9 +79,40 @@ class SgMarkdownTest {
     }
 
     @Test
-    fun unclosedTagStaysLiteral() {
-        assertEquals("{c=#e53935}红字", markdownAnnotated("{c=#e53935}红字", base, scheme).text)
-        assertEquals("{b}没关", markdownAnnotated("{b}没关", base, scheme).text)
-        assertEquals("{/}多余的关闭", markdownAnnotated("{/}多余的关闭", base, scheme).text)
+    fun unclosedTagClosesAtEndOfLine() {
+        // 段末未闭合的合法标签自动闭合到行尾：标签本身不再露出，文字按该样式染色
+        val color = markdownAnnotated("{c=#e53935}红字", base, scheme)
+        assertEquals("红字", color.text)
+        assertEquals(Color(0xFFE53935), spanOf(color, 0, 2).color)
+
+        val bold = markdownAnnotated("{b}没关", base, scheme)
+        assertEquals("没关", bold.text)
+        assertEquals(FontWeight.SemiBold, spanOf(bold, 0, 2).fontWeight)
+
+        // 孤儿的 {/} 直接丢弃，不吞后面的字
+        assertEquals("多余的关闭", markdownAnnotated("{/}多余的关闭", base, scheme).text)
+    }
+
+    @Test
+    fun malformedTagsStayLiteral() {
+        // 未知 verb / 非法 hex 不算标签，原样留在大括号里
+        assertEquals("{x=1}未知verb", markdownAnnotated("{x=1}未知verb", base, scheme).text)
+        assertEquals("{c=#zzz}非法hex", markdownAnnotated("{c=#zzz}非法hex", base, scheme).text)
+    }
+
+    @Test
+    fun tagOnlyLineIsDroppedWithoutLeadingBlankLine() {
+        assertEquals("正文", markdownAnnotated("{/}\n正文", base, scheme).text)
+        assertEquals("第一行\n第二行", markdownAnnotated("第一行\n{/}\n第二行", base, scheme).text)
+    }
+
+    @Test
+    fun pendingColorTracksCrossSegmentColor() {
+        assertEquals(Color(0xFFE53935), pendingColorAtEnd("{c=#e53935}", null))
+        assertEquals(Color(0xFFE53935), pendingColorAtEnd("{c=#e53935}前面的话", null))
+        assertNull(pendingColorAtEnd("{/}", Color(0xFFE53935)))
+        assertNull(pendingColorAtEnd("{c=#e53935}{/}", null))
+        // 未知 verb 不参与配对
+        assertNull(pendingColorAtEnd("{x=1}", null))
     }
 }

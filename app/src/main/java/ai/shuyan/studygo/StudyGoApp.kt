@@ -40,6 +40,7 @@ import ai.shuyan.studygo.data.mistake.MistakeRecord
 import ai.shuyan.studygo.data.mistake.MistakeStore
 import ai.shuyan.studygo.data.provider.ProviderStore
 import ai.shuyan.studygo.data.qa.QaStore
+import ai.shuyan.studygo.data.usage.UsageStore
 import ai.shuyan.studygo.feature.board.BlackboardScreen
 import ai.shuyan.studygo.feature.chat.ChatScreen
 import ai.shuyan.studygo.feature.chat.ChatViewModel
@@ -51,6 +52,7 @@ import ai.shuyan.studygo.feature.lesson.LessonScreen
 import ai.shuyan.studygo.feature.mistakes.MistakesScreen
 import ai.shuyan.studygo.feature.profile.ProfileScreen
 import ai.shuyan.studygo.feature.settings.ProvidersScreen
+import ai.shuyan.studygo.feature.stats.StatsScreen
 import ai.shuyan.studygo.ui.design.SgBackdropGlow
 import ai.shuyan.studygo.ui.icon.SgGlyph
 import ai.shuyan.studygo.ui.nav.SgBottomBar
@@ -91,6 +93,8 @@ fun StudyGoApp(
     val mistakes by mistakeStore.items.collectAsState()
     val qaStore = remember { QaStore(context) }
     val boardQa by qaStore.items.collectAsState()
+    val usageStore = remember { UsageStore(context) }
+    val usageItems by usageStore.items.collectAsState()
     val chatViewModel: ChatViewModel = viewModel(factory = ChatViewModel.factory(prefs, store, context.applicationContext))
     val chatState by chatViewModel.state.collectAsState()
     val bundle by store.bundle.collectAsState()
@@ -99,6 +103,7 @@ fun StudyGoApp(
     var showDebug by remember { mutableStateOf(false) }
     var showRenderLab by remember { mutableStateOf(false) }
     var showQaHistory by remember { mutableStateOf(false) }
+    var showStats by remember { mutableStateOf(false) }
     var boardLessonId by remember { mutableStateOf<String?>(null) }
     var generatedPack by remember { mutableStateOf<LessonPack?>(null) }
     var generating by remember { mutableStateOf(false) }
@@ -255,7 +260,9 @@ fun StudyGoApp(
                             },
                             onOpenDebug = { showDebug = true },
                             onOpenQaHistory = { showQaHistory = true },
-                            qaCount = boardQa.size
+                            qaCount = boardQa.size,
+                            onOpenStats = { showStats = true },
+                            usageTotalTokens = usageItems.sumOf { it.totalTokens.toLong() }
                         )
                     }
                 }
@@ -323,7 +330,7 @@ fun StudyGoApp(
     // 返回键：逐层退（黑板 → 设置页 → 子 tab → 退出应用）
     androidx.activity.compose.BackHandler(
         enabled = boardLessonId != null || generatedPack != null || showDebug || showRenderLab ||
-            showQaHistory || selectedTab != TAB_ASK
+            showQaHistory || showStats || selectedTab != TAB_ASK
     ) {
         when {
             boardLessonId != null || generatedPack != null -> {
@@ -332,6 +339,7 @@ fun StudyGoApp(
                 generatedPack = null
             }
 
+            showStats -> showStats = false
             showQaHistory -> showQaHistory = false
             showRenderLab -> showRenderLab = false
             showDebug -> showDebug = false
@@ -341,6 +349,10 @@ fun StudyGoApp(
 
     if (showQaHistory) {
         QaHistoryScreen(qaStore = qaStore, onBack = { showQaHistory = false })
+    }
+
+    if (showStats) {
+        StatsScreen(usageStore = usageStore, onBack = { showStats = false })
     }
 
     if (showRenderLab) {

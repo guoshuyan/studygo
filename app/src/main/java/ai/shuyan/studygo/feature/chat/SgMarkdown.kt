@@ -24,7 +24,12 @@ private val ORDERED = Regex("""^(\d{1,2}\.)\s+(.*)$""")
  * 在此之上支持内联样式标签 {verb=value}内容{/}：
  *   {c=#e53935} 文字色 · {bg=#fff59d} 背景 · {s=1.3} 字号倍数(0.8~2.0)
  *   {b} 粗 · {i} 斜 · {u} 下划线；可嵌套，{/} 关闭最近一层。
- * 未闭合或格式错误一律原样显示，绝不吞字、不抛异常。
+ *
+ * 容错：SgBlockParser 会把「{c=#hex} + $$公式$$ + {/}」切成 文本 / 块 / 文本 三段，
+ * 标签因此常常只剩半边。所以合法但未闭合的标签**自动闭合到行尾**（标签本身不再露出，
+ * 其后文字按该样式染色；标签后面什么都没有时整行跟着染色，与紧随的块同色），
+ * 孤儿的 {/} 直接丢弃，只由标签组成的行整行丢掉。未知 verb / 非法值仍原样显示，
+ * 绝不吞字、不抛异常。跨段落传递的颜色见 [pendingColorAtEnd]。
  */
 fun markdownAnnotated(
     text: String,
@@ -43,9 +48,13 @@ fun markdownAnnotated(
 
     for (index in lines.indices) {
         val line = lines[index].trimEnd()
-        if (index > 0) out.append("\n")
         val body = line.trimStart()
-        if (body.startsWith(FENCE)) {
+        val fenceMark = body.startsWith(FENCE)
+        // 只剩样式标签的行（典型是孤儿的 {/}）整行丢掉：既不露字，也不留一个空行
+        if (!inFence && !fenceMark && isTagOnlyLine(body)) continue
+        // 首行被整行丢掉（孤儿标签）时不要留下一个开头的空行
+        if (index > 0 && out.length > 0) out.append("\n")
+        if (fenceMark) {
             inFence = !inFence
             continue
         }
@@ -103,6 +112,38 @@ fun markdownAnnotated(
     return out.toAnnotatedString()
 }
 
+/**
+ * 一段文本读完时「还没闭合的文字色」，[incoming] 是上一段传下来的颜色。
+ *
+ * SgBlockParser 会把 `{c=#hex}` + `$$公式$$` + `{/}` 切成三段，颜色标签落在文本段末尾：
+ * 文本段自己只能把同一行染红，随后的渲染块要靠这个函数拿到的颜色上色，{/} 出现后再清掉。
+ * 只认 SgMarkdown 自己支持的标签，未知 verb / 非法值当普通文字，不参与配对。
+ */
+fun pendingColorAtEnd(text: String, incoming: Color?): Color? {
+    var color = incoming
+    val nest = ArrayList<Color?>(4)
+    var i = 0
+    while (i < text.length) {
+        if (text[i] == '{') {
+            val tag = parseTag(text, i)
+            if (tag != null) {
+                when {
+                    tag.verb == "/" -> color = if (nest.isEmpty()) null else nest.removeAt(nest.lastIndex)
+                    isSupportedTag(tag) -> {
+                        nest.add(color)
+                        if (tag.verb == "c") color = hexColor(tag.value) ?: color
+                    }
+                    // 其它一律按字面量显示，不参与配对
+                }
+                i = tag.end
+                continue
+            }
+        }
+        i++
+    }
+    return color
+}
+
 /** 行内扫描：样式标签、粗体、行内代码、斜体；其余原样累积成一段。 */
 private fun appendInline(
     out: AnnotatedString.Builder,
@@ -111,6 +152,17 @@ private fun appendInline(
     mono: FontFamily,
     code: SpanStyle
 ) {
+    // 段尾悬空的开标签（紧跟其后的是被切走的渲染块）：它管的就是块本身，
+    // 所以同一行的前半截也按它的样式染色，否则只有块变色、前半行还是默认色。
+    val tail = trailingOpenTag(src)
+    if (tail != null) {
+        val nested = tagStyle(tail, style)
+        if (nested != null) {
+            appendInline(out, src.substring(0, tail.start), nested, mono, code)
+            return
+        }
+    }
+
     val run = StringBuilder()
     var i = 0
     fun flush() {
@@ -126,19 +178,22 @@ private fun appendInline(
             val tag = parseTag(src, i)
             if (tag != null) {
                 if (tag.verb == "/") {
+                    // 配对的 {/} 由上面的 substring 消费掉；走到这里都是孤儿，直接丢弃不显示
                     flush()
-                    span(out, "{/}", style)
                     i = tag.end
                     continue
                 }
-                val close = matchingClose(src, tag.end)
                 val nested = tagStyle(tag, style)
-                if (close >= 0 && nested != null) {
+                if (nested != null) {
+                    // 找不到配对就自动闭合到行尾（不吞字，也不再露出大括号）
+                    val close = matchingClose(src, tag.end)
+                    val bodyEnd = if (close >= 0) close else src.length
                     flush()
-                    appendInline(out, src.substring(tag.end, close), nested, mono, code)
-                    i = close + 3
+                    appendInline(out, src.substring(tag.end, bodyEnd), nested, mono, code)
+                    i = if (close >= 0) close + 3 else src.length
                     continue
                 }
+                // 未知 verb / 非法 hex / 越界字号：原样显示
                 flush()
                 span(out, src.substring(i, tag.end), style)
                 i = tag.end
@@ -191,7 +246,7 @@ private fun appendInline(
 }
 
 /** {verb} 或 {verb=value} 或 {/}；不是标签就返回 null（调用方原样输出）。 */
-private class Tag(val verb: String, val value: String?, val end: Int)
+private class Tag(val verb: String, val value: String?, val start: Int, val end: Int)
 
 private fun parseTag(src: String, start: Int): Tag? {
     if (src[start] != '{') return null
@@ -201,18 +256,47 @@ private fun parseTag(src: String, start: Int): Tag? {
         val c = src[i]
         if (c == '}') {
             val raw = body.toString()
-            if (raw == "/") return Tag("/", null, i + 1)
+            if (raw == "/") return Tag("/", null, start, i + 1)
             val eq = raw.indexOf('=')
             val verb = if (eq >= 0) raw.substring(0, eq) else raw
             if (verb.isEmpty() || verb.any { it !in 'a'..'z' }) return null
             val value = if (eq >= 0) raw.substring(eq + 1) else null
-            return Tag(verb, value, i + 1)
+            return Tag(verb, value, start, i + 1)
         }
         if (c == '{' || c == '\n') return null
         body.append(c)
         i++
     }
     return null
+}
+
+/** 行尾（trimEnd 后）恰好是一个合法开标签 → 返回它；用来补「标签被切到段尾」的染色。 */
+private fun trailingOpenTag(src: String): Tag? {
+    val end = src.trimEnd().length
+    if (end == 0 || src[end - 1] != '}') return null
+    var i = end - 1
+    while (i >= 0 && src[i] != '{') i--
+    if (i < 0) return null
+    val tag = parseTag(src, i) ?: return null
+    return if (tag.verb != "/" && tag.end == end) tag else null
+}
+
+/** 整行只有样式标签（如孤儿的 {/}）→ 整行丢掉；未知 verb 仍按字面量显示，不算纯标签行。 */
+private fun isTagOnlyLine(body: String): Boolean {
+    if (body.isEmpty()) return false
+    var i = 0
+    var sawTag = false
+    while (i < body.length) {
+        if (body[i].isWhitespace()) {
+            i++
+            continue
+        }
+        val tag = if (body[i] == '{') parseTag(body, i) else null
+        if (tag == null || !isSupportedTag(tag)) return false
+        sawTag = true
+        i = tag.end
+    }
+    return sawTag
 }
 
 /** 返回与 depth 配对的 {/} 起点；没有配对返回 -1。 */
@@ -237,6 +321,12 @@ private fun matchingClose(src: String, from: Int): Int {
     }
     return -1
 }
+
+/** 空样式基准：只用来判断「这个标签我们认得且值合法」。 */
+private val PLAIN = SpanStyle()
+
+private fun isSupportedTag(tag: Tag): Boolean =
+    tag.verb == "/" || tagStyle(tag, PLAIN) != null
 
 private fun tagStyle(tag: Tag, style: SpanStyle): SpanStyle? = when (tag.verb) {
     "b" -> style.copy(fontWeight = FontWeight.SemiBold)

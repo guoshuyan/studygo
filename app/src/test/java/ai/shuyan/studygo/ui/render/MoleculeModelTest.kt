@@ -152,4 +152,28 @@ class MoleculeModelTest {
         assertEquals(1, single.atoms.size)
         assertTrue(single.bonds.isEmpty())
     }
+
+    @Test
+    fun fusedRingsLayoutHasNoBondCrossings() {
+        // 雌二醇：稠环（1 个五元 + 3 个六元）。旧布局是「大圈套小圈」，现在要求零交叉。
+        val estradiol = MoleculeModel.parse("CC12CCC3C(C1CCC20)CCC4=CC(=CC=C34)O")
+        assertTrue(estradiol.ok)
+        assertEquals(4, estradiol.rings.size)
+        assertEquals(listOf(5, 6, 6, 6), estradiol.rings.map { it.size }.sorted())
+
+        val layout = MoleculeModel.layout2d(estradiol)
+        assertEquals(estradiol.atoms.size, layout.size)
+        assertEquals(0, MoleculeModel.countBondCrossings(layout, estradiol))
+        estradiol.bonds.forEach { assertEquals(1.0, bondLength(layout, it), 1e-3) }
+
+        // 双环（萘）与单环（苯）同样不许交叉
+        listOf("c1ccc2ccccc2c1", "c1ccccc1").forEach { smiles ->
+            val mol = MoleculeModel.parse(smiles)
+            assertEquals(
+                smiles,
+                0,
+                MoleculeModel.countBondCrossings(MoleculeModel.layout2d(mol), mol)
+            )
+        }
+    }
 }

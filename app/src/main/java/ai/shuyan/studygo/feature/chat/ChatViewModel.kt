@@ -15,6 +15,8 @@ import ai.shuyan.studygo.data.net.Price
 import ai.shuyan.studygo.data.net.PriceTable
 import ai.shuyan.studygo.data.net.Usage
 import ai.shuyan.studygo.data.provider.ProviderStore
+import ai.shuyan.studygo.data.usage.UsageRecord
+import ai.shuyan.studygo.data.usage.UsageStore
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
@@ -55,12 +57,21 @@ class ChatViewModel(
     private val client = ChatClient(store)
     private val sessionStore = ChatSessionStore(context)
 
+    /** 每次请求结束记一条用量流水；与统计页共享同一个进程内状态。 */
+    private val usageStore = UsageStore(context)
+
     private val _state = MutableStateFlow(ChatUiState())
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
     private var job: Job? = null
     private var lastSaveAt = 0L
     private var charsSinceSave = 0
+
+    /** 本轮开始前的 usage 快照：state.usage 是全会话累加值，差值才是本轮增量。 */
+    private var turnBase = Usage()
+
+    /** 本轮是否已经落过流水，避免 Done 之后 stop 再记一条。 */
+    private var turnRecorded = true
 
     init {
         refreshConfig()
@@ -114,6 +125,8 @@ class ChatViewModel(
             }
             current.copy(messages = keep, streaming = false, stopped = true, finished = false)
         }
+        // 手动停止也记一条：已经吐出来的 token 是真的花掉了
+        recordTurnUsage()
         persistCurrent()
     }
 
@@ -277,6 +290,9 @@ class ChatViewModel(
         }
         persistCurrent()
         DebugLog.log("CHAT", "send chars=" + text.length)
+        // 本轮增量 = 请求结束时的 usage - 开跑前的快照
+        turnBase = _state.value.usage
+        turnRecorded = false
 
         val persona = prefs.activePersona()
 
@@ -303,6 +319,7 @@ class ChatViewModel(
                     ChatEvent.Done -> {
                         DebugLog.log("CHAT", "done tokens=" + _state.value.usage.totalTokens)
                         _state.update { it.copy(streaming = false, finished = true, stopped = false) }
+                        recordTurnUsage()
                         persistCurrent()
                     }
 
@@ -320,11 +337,46 @@ class ChatViewModel(
                                 finished = false
                             )
                         }
+                        // 失败前已经计费的 token 也要落账
+                        recordTurnUsage()
                         persistCurrent()
                     }
                 }
             }
         }
+    }
+
+    /**
+     * 把本轮 usage 增量写成一条流水（照 RikkaHub UsageRecorder.kt:53-72 / 96-102：
+     * 一轮一行、provider/model 取当时的名字做快照、没有 token 就不记）。
+     */
+    private fun recordTurnUsage(kind: String = UsageRecord.KIND_CHAT) {
+        if (turnRecorded) return
+        turnRecorded = true
+        val current = _state.value.usage
+        val prompt = current.promptTokens - turnBase.promptTokens
+        val completion = current.completionTokens - turnBase.completionTokens
+        val delta = current.totalTokens - turnBase.totalTokens
+        val total = if (delta > 0) delta else prompt + completion
+        if (prompt <= 0 && completion <= 0 && total <= 0) return
+
+        val bundle = store.bundle.value
+        val provider = bundle.activeProvider()
+        val model = bundle.activeModel()
+        usageStore.add(
+            UsageRecord(
+                id = java.util.UUID.randomUUID().toString(),
+                at = System.currentTimeMillis(),
+                providerId = provider?.id.orEmpty(),
+                providerName = provider?.name.orEmpty(),
+                modelId = model?.id.orEmpty(),
+                modelName = model?.label.orEmpty(),
+                promptTokens = prompt.coerceAtLeast(0),
+                completionTokens = completion.coerceAtLeast(0),
+                totalTokens = total.coerceAtLeast(0),
+                kind = kind
+            )
+        )
     }
 
     private fun appendToLast(delta: String) {

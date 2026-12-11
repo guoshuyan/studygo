@@ -57,6 +57,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -479,16 +480,35 @@ private fun MessageBubble(
                     }
                     SgSelectableText(text = plain, style = bodyStyle, onQuote = onQuote)
                 } else {
+                    // 样式标签常被切到文本段末尾（{c=#hex} 在前一段、{/} 在后一段），
+                    // 颜色状态必须跨段传递：记住段尾还没闭合的颜色，其后的块就用它渲染，遇到 {/} 清掉。
+                    val blockColors = remember(segments) {
+                        var current: Color? = null
+                        segments.map { segment ->
+                            if (segment is SgSegment.Text) {
+                                current = pendingColorAtEnd(segment.text, current)
+                                null
+                            } else {
+                                current
+                            }
+                        }
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        segments.forEach { segment ->
+                        segments.forEachIndexed { index, segment ->
                             when (segment) {
-                                is SgSegment.Text -> SgSelectableText(
-                                    text = remember(segment.text, scheme) {
+                                is SgSegment.Text -> {
+                                    val inline = remember(segment.text, scheme) {
                                         markdownAnnotated(segment.text, bodyStyle, scheme)
-                                    },
-                                    style = bodyStyle,
-                                    onQuote = onQuote
-                                )
+                                    }
+                                    // 整段只剩孤儿的 {/} 时会被丢掉，别给它留一个空行高度
+                                    if (inline.isNotEmpty()) {
+                                        SgSelectableText(
+                                            text = inline,
+                                            style = bodyStyle,
+                                            onQuote = onQuote
+                                        )
+                                    }
+                                }
 
                                 is SgSegment.Block -> {
                                     if (!streaming) {
@@ -498,6 +518,7 @@ private fun MessageBubble(
                                             darkTheme = darkTheme,
                                             allowLive = allowRender,
                                             backgroundColor = scheme.surfaceContainerLow,
+                                            textColor = blockColors[index] ?: scheme.onSurface,
                                             onExpand = { onExpandBlock(segment.kind, segment.payload) }
                                         )
                                     } else {

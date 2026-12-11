@@ -31,8 +31,22 @@ object PriceTable {
         "preset-openrouter/anthropic/claude-sonnet-4" to Price(0.0213, 0.1065)
     )
 
-    /** 内置价；没有返回 null，界面就不显示金额。 */
-    fun priceOf(providerId: String, modelId: String): Price? = BUILT_IN[providerId + "/" + modelId]
+    /** 只按模型名的兜底表：用户自己新建的服务商（providerId 不是预设）也能查到价。 */
+    private val BY_MODEL: Map<String, Price> = buildMap {
+        BUILT_IN.forEach { (key, price) ->
+            val model = key.substringAfter('/')
+            // 同一个模型名在不同服务商下价格不同时，保留先出现的那条（预设优先）
+            putIfAbsent(model, price)
+            // 硅基流动那种带厂商前缀的 id 也登记一份短名，方便按名字匹配
+            if (model.contains('/')) putIfAbsent(model.substringAfterLast('/'), price)
+        }
+    }
+
+    /** 内置价：先精确匹配 provider + model，再退化到只按模型名匹配（自定义服务商走这条）。 */
+    fun priceOf(providerId: String, modelId: String): Price? =
+        BUILT_IN[providerId + "/" + modelId]
+            ?: BY_MODEL[modelId]
+            ?: BY_MODEL[modelId.substringAfterLast('/')]
 
     /** 先看 AppPrefs 的 override（"2.0,8.0"），再看内置表。 */
     fun priceOf(providerId: String, modelId: String, override: String?): Price? =

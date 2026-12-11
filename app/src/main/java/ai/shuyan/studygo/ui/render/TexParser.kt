@@ -1,16 +1,21 @@
 package ai.shuyan.studygo.ui.render
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,17 +72,28 @@ private const val MAX_DEPTH = 12
 @Composable
 fun NativeFormula(latex: String, color: Color, modifier: Modifier = Modifier) {
     val items = remember(latex) { TexParser.parse(latex) }
+    val scroll = rememberScrollState()
+    // 换了一条式子就从最左边开始看，别继承上一条的横向偏移
+    LaunchedEffect(latex) { scroll.scrollTo(0) }
 
+    // 公式块独占一行、绝不折行：Row 放在 horizontalScroll 里量到的是无限宽约束，内部 Text 因此
+    // 永远不会自己换行（原来 Row 被气泡宽度卡死，长式子会在「=」和分式中间被挤成两行）。
+    // 宽度够时 Row 被撑到 viewport 宽、Arrangement.Center 让短公式照样居中；超出时整行横向滑动。
     Box(
-        modifier = modifier.fillMaxWidth().padding(vertical = 10.dp),
+        modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            items.forEach { item -> FxNode(item, color, 1f) }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val viewport = if (maxWidth.value.isFinite()) maxWidth else 0.dp
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+                modifier = Modifier
+                    .horizontalScroll(scroll)
+                    .widthIn(min = viewport)
+            ) {
+                items.forEach { item -> FxNode(item, color, 1f) }
+            }
         }
     }
 }

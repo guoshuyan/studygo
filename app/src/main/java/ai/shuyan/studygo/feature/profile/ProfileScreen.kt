@@ -65,7 +65,10 @@ fun ProfileScreen(
     onToggleDevMode: () -> Unit,
     onOpenDebug: () -> Unit,
     onOpenQaHistory: () -> Unit,
+    onOpenStats: () -> Unit,
     qaCount: Int = 0,
+    // 全部流水里的总 token（「用量统计」行的副标题）；0 表示还没记过账
+    usageTotalTokens: Long = 0,
     modifier: Modifier = Modifier
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -118,12 +121,24 @@ fun ProfileScreen(
             Column {
                 SgSectionLabel(text = "学习记录")
                 Spacer(Modifier.height(12.dp))
-                SettingRow(
-                    glyph = SgGlyph.Quote,
-                    title = "提问记录",
-                    value = if (qaCount > 0) qaCount.toString() + " 条" else "暂无",
-                    onClick = onOpenQaHistory
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SettingRow(
+                        glyph = SgGlyph.Quote,
+                        title = "提问记录",
+                        value = if (qaCount > 0) qaCount.toString() + " 条" else "暂无",
+                        onClick = onOpenQaHistory
+                    )
+                    SettingRow(
+                        glyph = SgGlyph.Price,
+                        title = "用量统计",
+                        value = if (usageTotalTokens > 0) {
+                            formatUsageTokens(usageTotalTokens) + " tokens"
+                        } else {
+                            "暂无"
+                        },
+                        onClick = onOpenStats
+                    )
+                }
             }
         }
 
@@ -256,6 +271,14 @@ fun ProfileScreen(
             onDeletePersona = onDeletePersona
         )
     }
+}
+
+/** 入口行副标题用的紧凑数字：1.2K / 3.40M。 */
+private fun formatUsageTokens(count: Long): String = when {
+    count >= 1_000_000_000 -> String.format(java.util.Locale.US, "%.2fB", count / 1_000_000_000.0)
+    count >= 1_000_000 -> String.format(java.util.Locale.US, "%.2fM", count / 1_000_000.0)
+    count >= 1_000 -> String.format(java.util.Locale.US, "%.1fK", count / 1_000.0)
+    else -> count.toString()
 }
 
 private data class SwatchItem(

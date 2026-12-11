@@ -1,7 +1,7 @@
 ﻿# StudyGo 交接文档（v1.0.0）
 
 > 项目：**StudyGo** — AI 可视化教学 Android 应用
-> 包名 `ai.shuyan.studygo` · 版本 **1.0.2** · minSdk 29 (Android 10) / targetSdk 37
+> 包名 `ai.shuyan.studygo` · 版本 **1.0.3** · minSdk 29 (Android 10) / targetSdk 37
 > 工程目录：`<PROJECT_ROOT>` · SDK：`<ANDROID_SDK>` · 交付：`dist/StudyGo-1.0.0.apk`
 > 最后更新：2026-12-11（1.0.1：渲染层重做 + 板书复刻 aha-tutor）
 
@@ -277,7 +277,7 @@ DeepSeek 文档：https://api-docs.deepseek.com/zh-cn/api/
 
 ### 1.0.1 遗留
 
-- 分子 3D 是「2D 起点 + 弹簧松弛」的像立体模型，非真实构象；稠环/大环可能交叉
+- 分子 3D 是「2D 起点 + 弹簧松弛」的像立体模型，非真实构象（稠环已被 1.0.3 的环系布局修掉，见 §15）
 - 行内公式仍按纯文本（只有行间公式与 sg: 围栏是渲染块）
 - \left( \right) 只摆符号不缩放；\sqrt[3]{} 的根指数不排；\mathbf 下标不继承粗体
 - 荧光笔未做 aha 的「整块扫过」动画（data-now），等真机配色验证后再定
@@ -315,4 +315,44 @@ DeepSeek 文档：https://api-docs.deepseek.com/zh-cn/api/
 - `VoiceHub` 没有暂停接口：打开举手面板时当前那句旁白会继续念完
 - 每次提问新建一个 `ChatClient`（一次性 TLS 握手，问答场景可接受）
 - 提问提示词暂时放在 `BoardTutor.prompt()`，没进 `SgPrompt.kt`
+
+
+---
+
+## 15. 1.0.3 变更（富文本跨块 / 公式横滑 / 2D 结构式 / 用量统计）
+
+### 修的两个观感 bug
+
+| 现象 | 根因 | 修法 |
+|---|---|---|
+| 聊天里吐出 `{c=#e53935}` / `{/}` 字面量 | `SgBlockParser` 先把消息切成「文本 + 块」，样式标签因此被切开：开标签在块前文本的末尾（未闭合→原样显示）、闭标签在块后文本的开头（孤儿） | `SgMarkdown`：段末未闭合的合法标签**自动闭合到行尾**、孤儿 `{/}` 丢弃、只剩标签的行整行丢掉、畸形标签仍原样；新增 `pendingColorAtEnd()` 把「段末未闭合的颜色」传给 ChatScreen，**后面的渲染块用这个颜色**（截图里那段的公式现在也是红的） |
+| 长公式在中间折成两行 | `NativeFormula` 外层在有限宽约束下自己换行 | 外层改 `BoxWithConstraints` + `Row(horizontalScroll)`：Row 拿到无限宽约束 → 内部 `Text` 永不折行，短公式撑满视口居中、超宽整行横滑；`LaunchedEffect(latex)` 回到起点防串位 |
+
+顺带：`PriceTable` 增加「只按模型名兜底匹配」——自己新建的服务商（providerId 不是预设 id）也能显示 `≈￥`。
+
+### 分子式 2D 结构式重做（`ui/render/MoleculeModel.kt` / `MoleculeView.kt`）
+
+- 环识别换成 **SSSR 近似**（每条键求「去掉它后两端最短路」再 GF(2) 消元取独立基），环系用并查归并（稠环共享键、螺环共享顶点）
+- 布局：环沿**共享边**镜像摆放（边长恒 1.0、两侧角度对称）；桥环用**圆弧**解（`placeBridgeArc`）；取代基沿背离邻居的角平分线往外长（不再被塞进环心）
+- 自检 `countBondCrossings()`：雌二醇 `CC12CCC3C(C1CCC20)CCC4=CC(=CC=C34)O`、苯、萘、环己烷、螺环等 19 个分子 crossings = 0；只有在精确层仍有交叉时才退化到弹簧松弛，且**只有确实减少交叉才采用**
+- 共享键只画一条、芳香内侧线朝环心内缩；缩放按标签半径留白、两轴同时拟合
+
+### 用量统计页（`data/usage/UsageStore.kt` + `feature/stats/StatsScreen.kt`）
+
+照 `Z:\rikkahub-new`（只读）的 `ui/pages/stats/StatsPage.kt` + `StatsVM.kt` + `UsageRecordEntity/DAO` 复刻，**图表全部 Canvas 手绘**（RikkaHub 也没用图表库）：
+
+- 总数网格（请求数 / 总 tokens / 输入 / 输出）、时间范围 7 天 / 30 天 / 全部
+- 柱状趋势（3 条参考线 + niceCeil 刻度 + 柱顶圆角 + 点柱读数 + 生长动画）
+- 模型排行（按第一名归一 + 占比 + Top 8 其余合并）
+- 请求热力图（53 周 × 7 天、四分位 alpha、可横滑、初始贴最新一周）+ 金额估算
+- 依赖替换：HugeIcons → `SgGlyphIcon`、CustomColors → `MaterialTheme`、Koin/Room → 手写单例 + SharedPreferences
+- 记账点：`ChatViewModel` 在 Done / Failed / stop 三处落一条流水（最多 5000 条）
+
+### 1.0.3 遗留
+
+- 桥环（如 `C1CC2CCC1CC2` 双环[2.2.2]）平面内无解，会退化到弹簧松弛：crossings=0 但键长 0.9996~1.0010、最近原子距 0.665
+- `MAX_RING=16` 以上的大环按链处理（不摆环）
+- 举手提问消耗的 tokens **没进**用量统计（`BoardTutor` 未接 `UsageStore`）
+- 统计页金额只用内置价，没读 `AppPrefs` 的 `price_override`
+- 「全部」范围按月分桶（一年 365 根柱会细成线）
 
