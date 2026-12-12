@@ -41,7 +41,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -49,6 +48,7 @@ import ai.shuyan.studygo.core.motion.SgMotion
 import ai.shuyan.studygo.data.lesson.BoardOp
 import ai.shuyan.studygo.ui.render.SgBlockView
 import ai.shuyan.studygo.ui.theme.LocalBoardColors
+import ai.shuyan.studygo.ui.theme.LocalSgBoardFont
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -58,21 +58,24 @@ import kotlin.random.Random
  * 板书视觉参数。字号层级 / 行距 / 段距 / 荧光笔覆盖区间照 aha-tutor 的
  * src/ui/styles.js:438-493（.aha-boardTitle / .aha-op / .aha-op-h / .aha-colBody / .aha-op mark）。
  *
- * 字族：我们没打包手写字体（HANDOFF §5.3 的用户决定），用衬线 + 一点粉笔晕染近似。
+ * 字族：手写体打包在 res/font/sg_board_handwriting.ttf（马善政毛笔楷书 Ma Shan Zheng，OFL），
+ * 由 LocalSgBoardFont 提供；字体缺失自动退 Serif，见 ui/theme/SgFonts.kt。
+ *
+ * 行高统一按中文 1.6 倍（原来是 aha 的 1.35~1.4 倍，中文密集字形看着挤）。
  */
 internal object BoardVisual {
 
-    /** 板面标题：28px/38px 加粗（styles.js:439）。 */
-    val title = TextStyle(fontSize = 28.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold)
+    /** 板面标题：28px，行高 28×1.6=45px 加粗。 */
+    val title = TextStyle(fontSize = 28.sp, lineHeight = 45.sp, fontWeight = FontWeight.Bold)
 
-    /** 小标题：23px/32px 加粗（styles.js:450）。 */
-    val heading = TextStyle(fontSize = 23.sp, lineHeight = 32.sp, fontWeight = FontWeight.Bold)
+    /** 小标题：23px，行高 23×1.6≈37px 加粗。 */
+    val heading = TextStyle(fontSize = 23.sp, lineHeight = 37.sp, fontWeight = FontWeight.Bold)
 
-    /** 正文/列表/荧光笔：19px/30px（styles.js:443）。 */
+    /** 正文/列表/荧光笔：19px，行高 19×1.6≈30px。 */
     val body = TextStyle(fontSize = 19.sp, lineHeight = 30.sp)
 
-    /** 图注：15px（styles.js:467）。 */
-    val caption = TextStyle(fontSize = 15.sp, lineHeight = 22.sp)
+    /** 图注：15px，行高 15×1.6=24px。 */
+    val caption = TextStyle(fontSize = 15.sp, lineHeight = 24.sp)
 
     /** 段与段之间 12px（styles.js:442 .aha-colBody gap）。 */
     val OP_GAP = 12.dp
@@ -88,11 +91,14 @@ internal object BoardVisual {
     const val MARKER_ALPHA_LIGHT = 0.62f
     const val MARKER_ALPHA_DARK = 0.45f
 
-    val font = FontFamily.Serif
-
-    /** 粉笔不是印刷体：给字加一层很淡的晕，配 ChalkDust 的颗粒感。 */
+    /**
+     * 粉笔不是印刷体：给字加一层很淡的晕，配 ChalkDust 的颗粒感。
+     * 字族统一在这里补（[LocalSgBoardFont]），所以板书各处只要用 chalkStyle 就自带手写体，
+     * 不用每个调用点自己写 FontFamily —— 主题里缺字体时自动退 Serif。
+     */
+    @Composable
     fun chalkStyle(base: TextStyle, color: Color): TextStyle = base.copy(
-        fontFamily = font,
+        fontFamily = LocalSgBoardFont.current,
         shadow = Shadow(color = color.copy(alpha = 0.26f), offset = Offset(0.6f, 0.6f), blurRadius = 2f)
     )
 }

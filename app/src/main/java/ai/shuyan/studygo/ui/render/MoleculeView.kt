@@ -144,12 +144,6 @@ fun NativeMolecule(smiles: String, color: Color, modifier: Modifier = Modifier) 
                 drawSkeleton(mol, flat, darkSurface, ink)
             }
         }
-
-        Text(
-            text = smiles,
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-            color = ink.copy(alpha = 0.55f)
-        )
     }
 }
 
@@ -232,27 +226,52 @@ private fun DrawScope.drawSkeleton(mol: Molecule, points: List<MolPoint>, dark: 
     val maxY = points.maxOf { it.y }
     val spanX = (maxX - minX).coerceAtLeast(0.5f)
     val spanY = (maxY - minY).coerceAtLeast(0.5f)
+
     val textSize = (minOf(w, h) * 0.085f).coerceIn(15f, 34f)
-    val bondWidth = (textSize * 0.15f).coerceAtLeast(2.2f)
-    // 边距要装得下原子标签半径，否则最外圈的 O/Na 会顶出画布
-    val pad = textSize * 1.35f + 4f
-    // 两轴同时拟合（不溢出），键长再限一个上限，免得三个原子的乙醇被拉满屏
+    // 键线按 dp 给：深底粉笔线要更实（2.2dp），浅底细一档（1.7dp），端点一律圆头
+    val bondWidth = (if (dark) BOND_DP_DARK else BOND_DP_LIGHT).dp.toPx()
+
+    // 杂原子标签：字号按字符数缩，圆半径跟着「量出来的字宽」走 —— 单字 O 和双字 Cl 不会一般大
+    val glyph = android.graphics.Paint().apply {
+        isAntiAlias = true
+        isFakeBoldText = true
+    }
+
+    /** 只有杂原子和带电原子压标签；C 只留圆点，H 默认不画（显式写进 SMILES 的才画）。 */
+    fun needsLabel(atom: MolAtom): Boolean = atom.symbol != "C" || atom.charge != 0
+
+    fun glyphSize(atom: MolAtom): Float = textSize * if (atom.symbol.length > 1) 0.68f else 0.94f
+
+    fun labelRadius(atom: MolAtom): Float {
+        if (!needsLabel(atom)) return 0f
+        glyph.textSize = glyphSize(atom)
+        return glyph.measureText(atom.symbol) * 0.5f + textSize * 0.16f
+    }
+
+    // 每帧只量一次：标签圆半径 + 键端留白（压在标签上的那头留「标签半径 + 1dp」，碳顶点不留，
+    // 圆点会盖住线头）
+    val labelRs = FloatArray(mol.atoms.size) { labelRadius(mol.atoms[it]) }
+    val endGaps = FloatArray(mol.atoms.size) {
+        if (needsLabel(mol.atoms[it])) labelRs[it] + 1.dp.toPx() else 0f
+    }
+
+    // 四周留白 12dp 起，再让最外圈的标签半径（和带电荷时的上标）也装得下，否则最外面的 O/Na 会顶出画布
+    val pad = EDGE_PAD_DP.dp.toPx() + (labelRs.maxOrNull() ?: 0f) +
+        (if (mol.atoms.any { it.charge != 0 }) textSize * 0.6f else 0f)
+    // 两轴同时拟合（不溢出），再压一个最大放大倍率，免得三个原子的乙酸被拉满整屏
     val scale = minOf((w - pad * 2f) / spanX, (h - pad * 2f) / spanY)
-        .coerceAtMost(h * 0.42f)
-        .coerceAtLeast(10f)
-    val midX = (minX + maxX) / 2f
-    val midY = (minY + maxY) / 2f
+        .coerceAtMost(minOf(w, h) * BASE_BOND_OF_MIN * MAX_ZOOM)
+        .coerceAtLeast(6f)
+    val midX = (maxX + minX) / 2f
+    val midY = (maxY + minY) / 2f
+
+    // 碳顶点圆点：直径 ≈ 0.16 键长，但别细到看不见
+    val vertexR = (scale * 0.08f).coerceAtLeast(bondWidth * 0.55f)
 
     fun screen(i: Int): Offset {
         val p = points[i]
         return Offset(w / 2f + (p.x - midX) * scale, h / 2f - (p.y - midY) * scale)
     }
-
-    fun needsLabel(atom: MolAtom): Boolean =
-        (atom.symbol != "C" && atom.symbol != "H") || atom.charge != 0
-
-    fun labelRadius(atom: MolAtom): Float =
-        if (!needsLabel(atom)) 0f else if (atom.symbol.length > 1) textSize * 0.95f else textSize * 0.62f
 
     // 键线：两端按原子标签半径收短，保证线不穿字
     fun trim(from: Offset, to: Offset, r1: Float, r2: Float): Pair<Offset, Offset>? {
@@ -300,111 +319,117 @@ private fun DrawScope.drawSkeleton(mol: Molecule, points: List<MolPoint>, dark: 
         return false
     }
 
-    // 1) 主键线（链上的双键改画两条对称线，这里不画轴线）
-    mol.bonds.forEachIndexed { bi, bond ->
-        if (bond.order == 2 && bondRings[bi] == null && !bond.aromatic) return@forEachIndexed
-        val from = screen(bond.a)
-        val to = screen(bond.b)
-        val seg = trim(from, to, labelRadius(mol.atoms[bond.a]), labelRadius(mol.atoms[bond.b])) ?: return@forEachIndexed
+    // 1) 每条键的轴线都画；双键/三键的内线在第 2 步补，不再把轴线换掉
+    mol.bonds.forEach { bond ->
+        if (bond.a !in mol.atoms.indices || bond.b !in mol.atoms.indices) return@forEach
+        val seg = trim(
+            screen(bond.a),
+            screen(bond.b),
+            endGaps[bond.a],
+            endGaps[bond.b]
+        ) ?: return@forEach
         drawLine(ink, seg.first, seg.second, bondWidth, StrokeCap.Round)
     }
 
-    // 2) 双键/三键的第二、三条线；芳香键按凯库勒式隔一条画在环内侧
-    val gap = bondWidth * 1.6f
+    // 2) 双键/三键的内线、芳香键按凯库勒式隔一条补的内侧线：
+    //    偏移 0.12~0.15 键长、缩短到 78%；芳香内侧线更短也更靠环心；环内一律朝环心
     mol.bonds.forEachIndexed { bi, bond ->
         val ring = bondRings[bi]
         val aromaticInner = bond.aromatic && bond.order <= 1 && ring != null &&
             alternatingEdge(ring, bond.a, bond.b)
-        val isDouble = bond.order == 2
-        if (bond.order < 3 && !isDouble && !aromaticInner) return@forEachIndexed
+        if (bond.order < 2 && !aromaticInner) return@forEachIndexed
+        if (bond.a !in mol.atoms.indices || bond.b !in mol.atoms.indices) return@forEachIndexed
 
-        val from = screen(bond.a)
-        val to = screen(bond.b)
         val seg = trim(
-            from,
-            to,
-            labelRadius(mol.atoms[bond.a]) + textSize * 0.08f,
-            labelRadius(mol.atoms[bond.b]) + textSize * 0.08f
+            screen(bond.a),
+            screen(bond.b),
+            endGaps[bond.a],
+            endGaps[bond.b]
         ) ?: return@forEachIndexed
         val dx = seg.second.x - seg.first.x
         val dy = seg.second.y - seg.first.y
         val len = sqrt(dx * dx + dy * dy)
         if (len < 2f) return@forEachIndexed
-        val nx = -dy / len
-        val ny = dx / len
-        // 环内的那条线一律朝环心内缩；共享键/链键没有唯一内侧，改画轴线两侧对称
+        val ux = dx / len
+        val uy = dy / len
+        val nx = -uy
+        val ny = ux
+        // 环内的那条一律朝环心；链上的双键固定往同一侧，不去和取代基抢位
         val inward = if (ring != null) {
             val c = ringCenter(ring)
-            val mx = (seg.first.x + seg.second.x) / 2f
-            val my = (seg.first.y + seg.second.y) / 2f
+            val mx = seg.first.x + ux * len * 0.5f
+            val my = seg.first.y + uy * len * 0.5f
             if ((c.x - mx) * nx + (c.y - my) * ny >= 0f) 1f else -1f
         } else {
-            0f
+            1f
         }
-        val offsets: List<Float> = when {
-            bond.order >= 3 -> listOf(gap, -gap)
-            ring != null && (isDouble || aromaticInner) -> listOf(inward * gap)
-            isDouble -> listOf(gap * 0.5f, -gap * 0.5f)
-            else -> emptyList()
-        }
-        if (offsets.isEmpty()) return@forEachIndexed
-        val w2 = (if (offsets.size == 1) bondWidth * 0.85f else bondWidth * 0.7f).coerceAtLeast(1.4f)
-        offsets.forEach { offset ->
+        // 三键两侧各一条；双键/芳香内侧线只有一条，长度按「轴线长 × 系数」取，两端对称收短
+        val triple = bond.order >= 3
+        val sides = if (triple) listOf(1f, -1f) else listOf(inward)
+        val offset = scale * (when {
+            triple -> TRIPLE_OFFSET
+            aromaticInner -> AROMATIC_OFFSET
+            else -> DOUBLE_OFFSET
+        })
+        val keep = len * 0.5f * (when {
+            triple -> TRIPLE_LEN
+            aromaticInner -> AROMATIC_LEN
+            else -> DOUBLE_LEN
+        })
+        val w2 = (if (triple) bondWidth * 0.80f else bondWidth * 0.85f).coerceAtLeast(1.dp.toPx())
+        val cx = seg.first.x + dx * 0.5f
+        val cy = seg.first.y + dy * 0.5f
+        sides.forEach { side ->
+            val ox = nx * offset * side
+            val oy = ny * offset * side
             drawLine(
                 ink,
-                Offset(seg.first.x + nx * offset, seg.first.y + ny * offset),
-                Offset(seg.second.x + nx * offset, seg.second.y + ny * offset),
+                Offset(cx - ux * keep + ox, cy - uy * keep + oy),
+                Offset(cx + ux * keep + ox, cy + uy * keep + oy),
                 w2,
                 StrokeCap.Round
             )
         }
     }
 
-    // 3) 原子：杂原子压标签（按元素上色 + 元素符号 + 电荷），碳/氢只画点
-    val symbolPaint = android.graphics.Paint().apply {
-        isAntiAlias = true
-        textAlign = android.graphics.Paint.Align.CENTER
-        isFakeBoldText = true
-    }
+    // 3) 原子：碳只留圆点（不标 C），杂原子压标签（元素色 + 符号 + 电荷），氢默认不画
     val chargePaint = android.graphics.Paint().apply {
         isAntiAlias = true
         textAlign = android.graphics.Paint.Align.CENTER
         isFakeBoldText = true
     }
     // 这里必须用限定写法：apply 里的裸 textSize 会被解析成外层的局部 val
-    chargePaint.textSize = textSize * 0.56f
+    chargePaint.textSize = textSize * 0.50f
+    glyph.textAlign = android.graphics.Paint.Align.CENTER
 
     mol.atoms.forEachIndexed { i, atom ->
+        if (i >= points.size) return@forEachIndexed
         val p = screen(i)
+        if (!needsLabel(atom)) {
+            drawCircle(ink, vertexR, p)
+            return@forEachIndexed
+        }
+        val r = labelRs[i]
         val fill = MolStyle.color(atom.symbol, dark)
         val labelInk = MolStyle.ink(fill)
-        if (!needsLabel(atom)) {
-            val r = if (atom.symbol == "H") textSize * 0.15f else textSize * 0.20f
-            drawCircle(fill, r, p)
-            drawCircle(labelInk.copy(alpha = 0.6f), r, p, style = Stroke(bondWidth * 0.55f))
-        } else {
-            val r = labelRadius(atom)
-            drawCircle(fill, r, p)
-            drawCircle(labelInk.copy(alpha = 0.32f), r, p, style = Stroke(1.6f))
-            symbolPaint.color = labelInk.toArgb()
-            symbolPaint.textSize = textSize * if (atom.symbol.length > 1) 0.68f else 0.94f
+        drawCircle(fill, r, p)
+        drawCircle(labelInk.copy(alpha = 0.30f), r, p, style = Stroke(1.dp.toPx()))
+        glyph.color = labelInk.toArgb()
+        glyph.textSize = glyphSize(atom)
+        drawContext.canvas.nativeCanvas.drawText(atom.symbol, p.x, p.y + glyph.textSize * 0.36f, glyph)
+        if (atom.charge != 0) {
+            val magnitude = abs(atom.charge)
+            val sign = if (atom.charge > 0) "+" else "−"
+            // 电荷摆在标签圆外的右上角，颜色跟键一样取 ink：圆里塞不下，
+            // 而一旦落到圆外，标签字色（可能是白的）在浅底上就看不见了
+            val d = (r + textSize * 0.35f) * 0.72f
+            chargePaint.color = ink.toArgb()
             drawContext.canvas.nativeCanvas.drawText(
-                atom.symbol,
-                p.x,
-                p.y + symbolPaint.textSize * 0.36f,
-                symbolPaint
+                if (magnitude > 1) sign + magnitude else sign,
+                p.x + d,
+                p.y - d + chargePaint.textSize * 0.36f,
+                chargePaint
             )
-            if (atom.charge != 0) {
-                val magnitude = abs(atom.charge)
-                val sign = if (atom.charge > 0) "+" else "−"
-                chargePaint.color = labelInk.toArgb()
-                drawContext.canvas.nativeCanvas.drawText(
-                    if (magnitude > 1) sign + magnitude else sign,
-                    p.x + r * 0.72f,
-                    p.y - r * 0.52f,
-                    chargePaint
-                )
-            }
         }
     }
 }
@@ -532,3 +557,28 @@ private fun dim(color: Color, amount: Float): Color =
 
 /** 自转一圈的时长：借 SgMotion.BREATH 当节拍基准，不另造魔法数字。 */
 private const val SPIN_TURN_MS = SgMotion.BREATH * 20
+
+/* ---------------- 2D 骨架式的观感常量（长度类都按键长比例，不跟画布像素走） ---------------- */
+
+/** 键线粗细：浅底 1.7dp、深底 2.2dp（粉笔线在深底上要更实）。 */
+private const val BOND_DP_LIGHT = 1.7f
+private const val BOND_DP_DARK = 2.2f
+
+/** 结构式四周的最小留白。 */
+private const val EDGE_PAD_DP = 12f
+
+/** 以画布短边的 20% 作为「一根键」的基准长度，最大放大不超过它的 1.6 倍。 */
+private const val BASE_BOND_OF_MIN = 0.20f
+private const val MAX_ZOOM = 1.6f
+
+/** 双键内线：离轴 0.135 键长、缩到轴线长的 78%。 */
+private const val DOUBLE_OFFSET = 0.135f
+private const val DOUBLE_LEN = 0.78f
+
+/** 芳香内侧线：更短（66%）、更靠环心（0.155 键长）。 */
+private const val AROMATIC_OFFSET = 0.155f
+private const val AROMATIC_LEN = 0.66f
+
+/** 三键：两侧各一条 0.115 键长、92% 长。 */
+private const val TRIPLE_OFFSET = 0.115f
+private const val TRIPLE_LEN = 0.92f

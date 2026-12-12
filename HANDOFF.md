@@ -1,7 +1,7 @@
 ﻿# StudyGo 交接文档（v1.0.0）
 
 > 项目：**StudyGo** — AI 可视化教学 Android 应用
-> 包名 `ai.shuyan.studygo` · 版本 **1.0.3** · minSdk 29 (Android 10) / targetSdk 37
+> 包名 `ai.shuyan.studygo` · 版本 **1.0.4** · minSdk 29 (Android 10) / targetSdk 37
 > 工程目录：`<PROJECT_ROOT>` · SDK：`<ANDROID_SDK>` · 交付：`dist/StudyGo-1.0.0.apk`
 > 最后更新：2026-12-11（1.0.1：渲染层重做 + 板书复刻 aha-tutor）
 
@@ -355,4 +355,56 @@ DeepSeek 文档：https://api-docs.deepseek.com/zh-cn/api/
 - 举手提问消耗的 tokens **没进**用量统计（`BoardTutor` 未接 `UsageStore`）
 - 统计页金额只用内置价，没读 `AppPrefs` 的 `price_override`
 - 「全部」范围按月分桶（一年 365 根柱会细成线）
+
+
+---
+
+## 16. 1.0.4 变更（字体 / 分子式观感 / 超链接 / 人设 / 开屏与整页）
+
+### 字体分工（`ui/theme/SgFonts.kt` — 单一出处）
+
+| 成员 | 族 | 降级 |
+|---|---|---|
+| `SgFonts.ui` | 系统中文 SansSerif | — |
+| `SgFonts.board(context)` | `res/font/sg_board_handwriting.ttf`（**Ma Shan Zheng 毛笔楷，OFL-1.1，5.59MB / 6763 CJK**） | 名探针失败 → `Serif`（不崩） |
+| `SgFonts.math` | Serif | — |
+| `SgFonts.mathText` | = ui（公式里的中文不用数学斜体，避免合成假斜体） | — |
+| `SgFonts.mono` | Monospace | — |
+
+- 许可写进新建的 `THIRD_PARTY_NOTICES.md`；换字体=覆盖同名 ttf，零代码改动。
+- 排版：中文行高抬到 1.55~1.63、大字标题 `letterSpacing -0.2sp`；板书标题 28/45、小标题 23/37、正文 19/30、图注 15/24（字号层级不变，family 换手写体）；公式分子/分母各加 2dp 留白，分数线不再压中文勾撇。
+- `chalkStyle` 改成 `@Composable`（要读 `LocalSgBoardFont`），13 个调用点已核对都在 composable 参数位。
+
+### 分子式观感（`ui/render/MoleculeView.kt`）
+
+- **删掉底部的 SMILES 源文本**（仅解析失败时回显原文，否则空白）
+- 键线 1.7dp 浅底 / 2.2dp 深底、端点圆头；双键 = 轴线 + 内线（偏移 0.135 键长、长度 78%）；芳香内侧线偏移 0.155 键长、长度 66%；三键 ±0.115、92%
+- 碳不标 C、圆点直径 0.16 键长；**氢默认不画**；杂原子标签半径按字数自适应、键端留白 = 标签半径 + 1dp；边距固定 12dp + 最大标签半径；最大放大 1.6×；电荷符号改键色（原来白字落白底看不见）
+
+### 超链接（`feature/chat/SgMarkdown.kt` / `ChatScreen.kt`）
+
+- `LinkAnnotation.Url + AnnotatedString.Builder.addLink`（非废弃的 ClickableText），支持 `[文字](https://…)` 与裸 URL；只认 http/https
+- **代码块 / 行内代码里的 URL 结构性不会变链接**（那两条路径不经过行内扫描）
+- 点击走 `Intent.ACTION_VIEW`，无浏览器时应用内 toast（不 Crash）；修掉一处 `appendLink ↔ appendInline` 无限递归（无 listener 时）
+
+### 人设与关于
+
+- 5 个内置人设 prompt 重写为 150~300 字五段式（苏格拉底/耐心/严厉/大白话/大肥鱼），性格差异明显，硬边界（高一范围、禁动量动能定理能量守恒、$$…$$、禁 ASCII 画图）逐条重申
+- **内置预设可编辑**：`persona_override_<id>` 覆盖层 + `resetBuiltInPersona(id)`；UI 每行有铅笔按钮、"已改"标记、"恢复默认"（仅内置且有改动时可用）、实时字数提示
+- 关于页版本号从硬编码 "0.1 Beta" 改为 `BuildConfig.VERSION_NAME + " (" + VERSION_CODE + ")"`
+
+### 开屏与整页 overlay（`ui/design/SgOverlay.kt` / `SgSplash.kt` / `SgMotionPlus.kt`）
+
+- 提问记录 / 用量统计 / 服务商统一走 **overlay 栈**：不透明页底 + 32% scrim + 右侧滑入 260ms / 退出 200ms；「底层不可滚」靠两道独立机制（scrim 命中拦截 + `PointerEventPass.Initial` 消费所有触点），底页保留组合所以滚动位置与草稿不丢
+- 开屏：粉笔逐字 Logo（40ms/字）+ 副标题、停留 450ms 后淡出；**首启 1130ms、二启 500ms**，首帧不白屏，`ANIMATOR_DURATION_SCALE==0` 直接呈现
+- tab 切换方向感知（左/右滑 1/10 宽，260ms 进 / 200ms 退）；`SgEnter` 按规范重写（自身高度 1/12 + spring(0.75, 380) + 180ms + 40ms stagger）
+- 新增 `SgMotionPlus` 常量（scrim/开屏/位移除数等），业务文件里没有散落魔法数字
+
+### 1.0.4 遗留
+
+- APK 因手写体从 4.5MB 涨到约 10MB（要瘦身就子集化同名 ttf，命令写在 THIRD_PARTY_NOTICES.md）
+- Ma Shan Zheng 是毛笔楷，板书 19sp 正文可读性弱于楷体/文楷；嫌花可覆盖同名 ttf（建议 LXGW WenKai 子集）
+- 仍写死族名、未接 `SgFonts` 的地方：`SgMarkdown.kt:47`、`SgBlockView.kt:93`、`FlowGraph.kt:344`、`MoleculeView.kt:112`、`DebugSheet.kt:166/205`、`SgSplash.kt:136`
+- 开发者面板 / 渲染自检仍是 `ModalBottomSheet`，没并进整页栈
+- 裸 URL 里的中文路径只认到 host（避免把紧跟的中文正文吞进链接）
 

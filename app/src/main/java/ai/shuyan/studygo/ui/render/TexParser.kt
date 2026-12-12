@@ -22,12 +22,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ai.shuyan.studygo.ui.theme.SgFonts
 
 /*
  * 公式渲染：LaTeX 子集 → 原生 Compose 排版（不引 WebView，也不引第三方渲染库）。
@@ -117,14 +117,16 @@ private fun FxNode(item: Fx, color: Color, scale: Float) {
 @Composable
 private fun FxText(item: Fx.Txt, color: Color, scale: Float) {
     if (item.text.isEmpty()) return
-    // 中文走正文字体（衬线体常缺中文字形，硬凑会变成别的字），直立西文仍用衬线
-    val family = if (!item.italic && hasCjk(item.text)) FontFamily.Default else FontFamily.Serif
+    // 中文（含 \text{} 里的中文）走正文字体并强制直立：衬线族缺中文字形会掉回系统字体，
+    // 再叠 FontStyle.Italic 就是合成假斜体，正是用户说的「别扭」。西文变量仍用衬线 + 真斜体。
+    val cjk = hasCjk(item.text)
+    val family = if (cjk) SgFonts.mathText else SgFonts.math
     Text(
         text = item.text,
         color = color,
         style = MaterialTheme.typography.bodyLarge.copy(
             fontFamily = family,
-            fontStyle = if (item.italic) FontStyle.Italic else FontStyle.Normal,
+            fontStyle = if (item.italic && !cjk) FontStyle.Italic else FontStyle.Normal,
             fontSize = sizeSp(scale),
             fontWeight = if (item.bold) FontWeight.Bold else FontWeight.Medium
         )
@@ -160,7 +162,8 @@ private fun FxScript(item: Fx.Script, color: Color, scale: Float) {
 private fun FxFraction(item: Fx.Frac, color: Color, scale: Float) {
     val inner = scale * FRAC_SCALE
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        // 分子/分母各让 2dp：分数线贴字时中文勾、撇会被压住，看着发挤
+        Row(modifier = Modifier.padding(bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             item.num.forEach { FxNode(it, color, inner) }
         }
         HorizontalDivider(
@@ -168,7 +171,7 @@ private fun FxFraction(item: Fx.Frac, color: Color, scale: Float) {
             thickness = 1.5.dp,
             color = color
         )
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(modifier = Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             item.den.forEach { FxNode(it, color, inner) }
         }
     }

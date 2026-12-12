@@ -1,6 +1,7 @@
 package ai.shuyan.studygo.feature.profile
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,7 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -33,6 +33,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import ai.shuyan.studygo.BuildConfig
+import ai.shuyan.studygo.data.AppPrefs
 import ai.shuyan.studygo.data.Persona
 import ai.shuyan.studygo.ui.design.SgCard
 import ai.shuyan.studygo.ui.design.SgEnter
@@ -236,7 +238,8 @@ fun ProfileScreen(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "0.1 Beta · 长按这行卡片开关开发者面板",
+                        text = "v" + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE +
+                            ") · 长按这行卡片开关开发者面板",
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant
                     )
@@ -412,26 +415,30 @@ private fun PersonaDialog(
         title = { Text("人格预设") },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    text = "点一下切换；右侧铅笔能改名字、说明和 prompt，内置的也能改。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
                 personas.forEach { item ->
                     val selected = item.id == current
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 3.dp)
-                            .combinedClickable(
-                                onClick = { onPick(item.id) },
-                                onLongClick = {
-                                    if (!item.builtIn) editing = item
-                                }
-                            ),
+                            .padding(vertical = 3.dp),
                         shape = MaterialTheme.shapes.medium,
                         color = if (selected) scheme.secondaryContainer else scheme.surfaceContainerHigh
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(Modifier.weight(1f)) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { onPick(item.id) }
+                            ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         text = item.name,
@@ -445,6 +452,13 @@ private fun PersonaDialog(
                                             style = MaterialTheme.typography.labelSmall,
                                             color = scheme.onSurfaceVariant
                                         )
+                                    } else if (isPersonaOverridden(item)) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "已改",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = scheme.primary
+                                        )
                                     }
                                 }
                                 Text(
@@ -454,6 +468,17 @@ private fun PersonaDialog(
                                 )
                             }
                             if (selected) SgGlyphIcon(glyph = SgGlyph.Check, size = 16.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Surface(
+                                onClick = { editing = item },
+                                shape = CircleShape,
+                                color = scheme.surfaceContainer,
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    SgGlyphIcon(glyph = SgGlyph.Edit, size = 14.dp, tint = scheme.onSurfaceVariant)
+                                }
+                            }
                         }
                     }
                 }
@@ -481,12 +506,19 @@ private fun PersonaDialog(
     if (creating || editing != null) {
         PersonaEditorDialog(
             initial = editing,
+            base = editing?.let { builtInPersonaDefault(it.id) },
             onDismiss = {
                 creating = false
                 editing = null
             },
             onDelete = { target ->
                 onDeletePersona(target.id)
+                creating = false
+                editing = null
+            },
+            // 写回内置默认内容：AppPrefs 认出「与默认完全一致」就清掉覆盖层
+            onReset = { basePersona ->
+                onSavePersona(basePersona)
                 creating = false
                 editing = null
             },
@@ -499,22 +531,56 @@ private fun PersonaDialog(
     }
 }
 
+/** 内置人设的出厂默认；自建人设返回 null。 */
+private fun builtInPersonaDefault(id: String): Persona? =
+    AppPrefs.BUILT_IN_PERSONAS.firstOrNull { it.id == id }
+
+/** 内置人设被改过没有（名字/说明/prompt 任一与出厂不同）。 */
+private fun isPersonaOverridden(item: Persona): Boolean {
+    val base = builtInPersonaDefault(item.id) ?: return false
+    return item.name != base.name ||
+        item.description != base.description ||
+        item.prompt != base.prompt
+}
+
 @Composable
 private fun PersonaEditorDialog(
     initial: Persona?,
+    base: Persona?,
     onDismiss: () -> Unit,
     onDelete: (Persona) -> Unit,
+    onReset: (Persona) -> Unit,
     onSave: (Persona) -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     var name by remember { mutableStateOf(initial?.name.orEmpty()) }
     var description by remember { mutableStateOf(initial?.description.orEmpty()) }
     var prompt by remember { mutableStateOf(initial?.prompt.orEmpty()) }
+    // 只有改过（内容与出厂不同）才允许「恢复默认」
+    val canReset = base != null &&
+        (name != base.name || description != base.description || prompt != base.prompt)
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "新建人格" else "编辑人格") },
+        title = {
+            Text(
+                when {
+                    initial == null -> "新建人格"
+                    base != null -> "编辑内置人格"
+                    else -> "编辑人格"
+                }
+            )
+        },
         text = {
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                if (base != null) {
+                    Text(
+                        text = "内置人格也能改，改动只存在这台手机。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -534,8 +600,17 @@ private fun PersonaEditorDialog(
                 OutlinedTextField(
                     value = prompt,
                     onValueChange = { prompt = it },
-                    label = { Text("给 AI 的说话方式要求") },
-                    modifier = Modifier.fillMaxWidth()
+                    label = { Text("prompt（给 AI 的说话方式要求）") },
+                    minLines = 6,
+                    maxLines = 10,
+                    modifier = Modifier.fillMaxWidth(),
+                    supportingText = {
+                        Text(
+                            text = prompt.length.toString() + " 字 · 建议 150~300 字",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant
+                        )
+                    }
                 )
             }
         },
@@ -547,9 +622,9 @@ private fun PersonaEditorDialog(
                             Persona(
                                 id = initial?.id ?: ("custom-" + System.currentTimeMillis()),
                                 name = name.trim(),
-                                description = description.ifBlank { "自定义人格" },
+                                description = description.trim().ifBlank { "自定义人格" },
                                 prompt = prompt.trim(),
-                                builtIn = false
+                                builtIn = initial?.builtIn ?: false
                             )
                         )
                     }
@@ -558,7 +633,17 @@ private fun PersonaEditorDialog(
         },
         dismissButton = {
             Row {
-                if (initial != null) {
+                if (base != null) {
+                    TextButton(onClick = { onReset(base) }, enabled = canReset) {
+                        SgGlyphIcon(
+                            glyph = SgGlyph.Refresh,
+                            size = 15.dp,
+                            tint = if (canReset) scheme.primary else scheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("恢复默认")
+                    }
+                } else if (initial != null) {
                     TextButton(onClick = { onDelete(initial) }) { Text("删除") }
                 }
                 TextButton(onClick = onDismiss) { Text("取消") }

@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import ai.shuyan.studygo.core.motion.SgMotion
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 object SgSpace {
     val page: Dp = 20.dp
@@ -85,18 +86,29 @@ fun SgCard(
     }
 }
 
-/** 入场动画：逐个错位 40ms，向上浮 18dp。同一屏的区块都该用它。 */
+/**
+ * 入场动画：淡入 180ms + 上浮自身高度的 1/12（spring，不僵），逐项错位 40ms。
+ * 位移量按自身高度算，所以卡片和高个子区块看起来是同一个动作。
+ */
 @Composable
 fun SgEnter(index: Int = 0, content: @Composable () -> Unit) {
-    val anim = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
+    val reduceMotion = sgReduceMotion()
+    val alpha = remember { Animatable(if (reduceMotion) 1f else 0f) }
+    val slide = remember { Animatable(if (reduceMotion) 1f else 0f) }
+    LaunchedEffect(reduceMotion) {
+        if (reduceMotion) {
+            alpha.snapTo(1f)
+            slide.snapTo(1f)
+            return@LaunchedEffect
+        }
         delay(index * SgMotion.STAGGER.toLong())
-        anim.animateTo(1f, tween(SgMotion.STANDARD, easing = SgMotion.Enter))
+        launch { alpha.animateTo(1f, tween(SgMotion.FAST, easing = SgMotion.Enter)) }
+        slide.animateTo(1f, SgMotion.settle())
     }
     Box(
         modifier = Modifier.graphicsLayer {
-            alpha = anim.value
-            translationY = (1f - anim.value) * 18.dp.toPx()
+            this.alpha = alpha.value
+            translationY = (1f - slide.value) * size.height / 12f
         }
     ) {
         content()

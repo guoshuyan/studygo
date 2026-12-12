@@ -7,6 +7,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.text.format.DateUtils
 import android.util.Base64
@@ -233,7 +234,8 @@ fun ChatScreen(
                             draft = "> " + selected.trim() + "\n\n" + draft
                             runCatching { inputFocus.requestFocus() }
                         },
-                        onExpandBlock = { kind, payload -> expanded = kind to payload }
+                        onExpandBlock = { kind, payload -> expanded = kind to payload },
+                        onNotify = onNotify
                     )
                 }
             }
@@ -381,6 +383,20 @@ private fun decodeDataUrl(dataUrl: String): android.graphics.Bitmap? = runCatchi
     android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
 }.getOrNull()
 
+private const val NO_BROWSER_HINT = "没有可用的浏览器打开这个链接"
+
+/** 链接点击的统一出口：气泡里的 http(s) 链接全走这里。 */
+private fun linkOpener(context: Context, onNotify: (String) -> Unit): (String) -> Unit = { url ->
+    if (!openExternalLink(context, url)) onNotify(NO_BROWSER_HINT)
+}
+
+/** 用系统浏览器打开 http(s) 链接；没有任何应用能处理 ACTION_VIEW 时返回 false。 */
+private fun openExternalLink(context: Context, url: String): Boolean {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    return runCatching { context.startActivity(intent) }.isSuccess
+}
+
 @Composable
 private fun UsagePill(usage: Usage, price: Price?) {
     val scheme = MaterialTheme.colorScheme
@@ -421,9 +437,13 @@ private fun MessageBubble(
     darkTheme: Boolean,
     footer: String?,
     onQuote: (String) -> Unit,
-    onExpandBlock: (String, String) -> Unit
+    onExpandBlock: (String, String) -> Unit,
+    onNotify: (String) -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    // 气泡里的 http(s) 链接：一律走系统浏览器；没有应用能处理时给个提示，不静默失败
+    val onOpenLink = remember(context, onNotify) { linkOpener(context, onNotify) }
     val isUser = message.role == ChatMessage.ROLE_USER
     val bodyStyle = MaterialTheme.typography.bodyLarge
     val shape = if (isUser) {
@@ -471,11 +491,16 @@ private fun MessageBubble(
 
                 if (!hasBlocks) {
                     // 流式期间保持原样（不解析），结束再做 Markdown / 样式标签
-                    val plain = remember(message.content, streaming, isUser, scheme) {
+                    val plain = remember(message.content, streaming, isUser, scheme, onOpenLink) {
                         if (streaming && !isUser) {
                             AnnotatedString(message.content.ifEmpty { " " } + " ▍")
                         } else {
-                            markdownAnnotated(message.content.ifEmpty { " " }, bodyStyle, scheme)
+                            markdownAnnotated(
+                                message.content.ifEmpty { " " },
+                                bodyStyle,
+                                scheme,
+                                onOpenUrl = onOpenLink
+                            )
                         }
                     }
                     SgSelectableText(text = plain, style = bodyStyle, onQuote = onQuote)
@@ -497,8 +522,13 @@ private fun MessageBubble(
                         segments.forEachIndexed { index, segment ->
                             when (segment) {
                                 is SgSegment.Text -> {
-                                    val inline = remember(segment.text, scheme) {
-                                        markdownAnnotated(segment.text, bodyStyle, scheme)
+                                    val inline = remember(segment.text, scheme, onOpenLink) {
+                                        markdownAnnotated(
+                                            segment.text,
+                                            bodyStyle,
+                                            scheme,
+                                            onOpenUrl = onOpenLink
+                                        )
                                     }
                                     // 整段只剩孤儿的 {/} 时会被丢掉，别给它留一个空行高度
                                     if (inline.isNotEmpty()) {

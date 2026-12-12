@@ -3,7 +3,10 @@ package ai.shuyan.studygo.feature.chat
 import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -20,10 +23,16 @@ private val ORDERED = Regex("""^(\d{1,2}\.)\s+(.*)$""")
  * 纯函数：不持 Compose 状态、不碰平台 API，可直接 JVM 单测。
  *
  * Markdown 子集：#/##/### 标题、**粗**、*斜* / _斜_、行内 `code`、
- * "- "/"* " 无序列表、"1. " 有序列表、"> " 引用、``` 围栏代码块（等宽 + 淡底色）。
+ * "- "/"* " 无序列表、"1. " 有序列表、"> " 引用、``` 围栏代码块（等宽 + 淡底色）、
+ * [文字](https://…) 链接、裸 http(s):// 自动识别成链接。
  * 在此之上支持内联样式标签 {verb=value}内容{/}：
  *   {c=#e53935} 文字色 · {bg=#fff59d} 背景 · {s=1.3} 字号倍数(0.8~2.0)
  *   {b} 粗 · {i} 斜 · {u} 下划线；可嵌套，{/} 关闭最近一层。
+ *
+ * 链接只生成 [LinkAnnotation.Url]（主色 + 下划线），点击回调交给 [onOpenUrl]：传 null
+ * 就一条链接都不生成、原样当文字，所以这个函数永远不碰系统 UriHandler（没浏览器也不会崩）。
+ * 只认 http/https，其它 scheme（javascript: / tel: / file: …）按纯文本显示、不可点。
+ * 围栏代码块与行内 `code` 走的是另一条输出路径，里面的 URL 不会变成链接。
  *
  * 容错：SgBlockParser 会把「{c=#hex} + $$公式$$ + {/}」切成 文本 / 块 / 文本 三段，
  * 标签因此常常只剩半边。所以合法但未闭合的标签**自动闭合到行尾**（标签本身不再露出，
@@ -35,13 +44,15 @@ fun markdownAnnotated(
     text: String,
     base: TextStyle,
     scheme: ColorScheme,
-    mono: FontFamily = FontFamily.Monospace
+    mono: FontFamily = FontFamily.Monospace,
+    onOpenUrl: ((String) -> Unit)? = null
 ): AnnotatedString {
     // 入口先做本地兜底格式化：修正模型没按 Markdown 写的中文习惯（围栏内部不动）
     val src = normalizeForDisplay(text)
     if (src.isEmpty()) return AnnotatedString("")
     val root = base.toSpanStyle()
     val code = SpanStyle(fontFamily = mono, background = scheme.surfaceContainerHigh)
+    val inline = InlineCtx(code, linkRule(scheme, onOpenUrl))
     val out = AnnotatedString.Builder()
     val lines = src.split('\n')
     var inFence = false
@@ -78,7 +89,7 @@ fun markdownAnnotated(
                 fontSize = scaled(root.fontSize, scale),
                 fontWeight = FontWeight.SemiBold
             )
-            appendInline(out, body.substring(heading + 1), style, mono, code)
+            appendInline(out, body.substring(heading + 1), style, inline)
             continue
         }
         if (body.startsWith(">")) {
@@ -87,14 +98,13 @@ fun markdownAnnotated(
                 out,
                 body.removePrefix(">").trimStart(),
                 root.copy(color = scheme.onSurfaceVariant, fontStyle = FontStyle.Italic),
-                mono,
-                code
+                inline
             )
             continue
         }
         if (body.startsWith("- ") || body.startsWith("* ")) {
             span(out, "• ", root.copy(color = scheme.primary))
-            appendInline(out, body.substring(2), root, mono, code)
+            appendInline(out, body.substring(2), root, inline)
             continue
         }
         val ordered = ORDERED.matchEntire(body)
@@ -104,10 +114,10 @@ fun markdownAnnotated(
                 ordered.groupValues[1] + " ",
                 root.copy(color = scheme.primary, fontWeight = FontWeight.Medium)
             )
-            appendInline(out, ordered.groupValues[2], root, mono, code)
+            appendInline(out, ordered.groupValues[2], root, inline)
             continue
         }
-        appendInline(out, body, root, mono, code)
+        appendInline(out, body, root, inline)
     }
     return out.toAnnotatedString()
 }
@@ -144,13 +154,12 @@ fun pendingColorAtEnd(text: String, incoming: Color?): Color? {
     return color
 }
 
-/** 行内扫描：样式标签、粗体、行内代码、斜体；其余原样累积成一段。 */
+/** 行内扫描：样式标签、Markdown 链接、裸 URL、粗体、行内代码、斜体；其余原样累积成一段。 */
 private fun appendInline(
     out: AnnotatedString.Builder,
     src: String,
     style: SpanStyle,
-    mono: FontFamily,
-    code: SpanStyle
+    ctx: InlineCtx
 ) {
     // 段尾悬空的开标签（紧跟其后的是被切走的渲染块）：它管的就是块本身，
     // 所以同一行的前半截也按它的样式染色，否则只有块变色、前半行还是默认色。
@@ -158,7 +167,7 @@ private fun appendInline(
     if (tail != null) {
         val nested = tagStyle(tail, style)
         if (nested != null) {
-            appendInline(out, src.substring(0, tail.start), nested, mono, code)
+            appendInline(out, src.substring(0, tail.start), nested, ctx)
             return
         }
     }
@@ -189,7 +198,7 @@ private fun appendInline(
                     val close = matchingClose(src, tag.end)
                     val bodyEnd = if (close >= 0) close else src.length
                     flush()
-                    appendInline(out, src.substring(tag.end, bodyEnd), nested, mono, code)
+                    appendInline(out, src.substring(tag.end, bodyEnd), nested, ctx)
                     i = if (close >= 0) close + 3 else src.length
                     continue
                 }
@@ -197,6 +206,31 @@ private fun appendInline(
                 flush()
                 span(out, src.substring(i, tag.end), style)
                 i = tag.end
+                continue
+            }
+        }
+        // [文字](https://…)：只认 http/https，其它 scheme 不当链接，落到下面的原样输出
+        if (!ctx.linksDisabled && c == '[' && (i == 0 || src[i - 1] != '!')) {
+            val markdown = LINK_MARKDOWN.matchAt(src, i)
+            val url = markdown?.groupValues?.get(2)?.let { trimUrlTail(it) }
+            if (markdown != null && url != null && isWebUrl(url)) {
+                flush()
+                appendLink(out, markdown.groupValues[1], url, style, ctx)
+                i += markdown.value.length
+                continue
+            }
+        }
+        // 裸 URL：只认 http(s)://，左邻不能是 ASCII 词/路径字符（"xhttps://" 不算链接）
+        if (!ctx.linksDisabled && (c == 'h' || c == 'H') && startsWebUrl(src, i)) {
+            val match = LINK_BARE.matchAt(src, i)
+            val raw = match?.value
+            val url = raw?.let { trimUrlTail(it) }
+            if (raw != null && url != null && isWebUrl(url)) {
+                flush()
+                appendLink(out, url, url, style, ctx)
+                // 砍掉的尾部标点（"。" 或多余的 ")"）回到正文，一个字都不吞
+                run.append(raw, url.length, raw.length)
+                i += raw.length
                 continue
             }
         }
@@ -208,8 +242,7 @@ private fun appendInline(
                     out,
                     src.substring(i + 2, close),
                     style.copy(fontWeight = FontWeight.Bold),
-                    mono,
-                    code
+                    ctx
                 )
                 i = close + 2
                 continue
@@ -219,7 +252,8 @@ private fun appendInline(
             val close = src.indexOf('`', i + 1)
             if (close > i) {
                 flush()
-                span(out, src.substring(i + 1, close), style.merge(code))
+                // 行内代码整段原样输出、不参与链接识别，里面的 URL 因此不会变成链接
+                span(out, src.substring(i + 1, close), style.merge(ctx.code))
                 i = close + 1
                 continue
             }
@@ -232,8 +266,7 @@ private fun appendInline(
                     out,
                     src.substring(i + 1, close),
                     style.copy(fontStyle = FontStyle.Italic),
-                    mono,
-                    code
+                    ctx
                 )
                 i = close + 1
                 continue
@@ -361,3 +394,121 @@ private fun span(out: AnnotatedString.Builder, text: String, style: SpanStyle) {
     out.append(text)
     out.pop()
 }
+
+/** 行内扫描共享的三样东西：行内代码样式、链接规则、「这次不认链接」。 */
+private class InlineCtx(
+    val code: SpanStyle,
+    val link: LinkRule,
+    val linksDisabled: Boolean = false
+) {
+    /**
+     * 关掉链接识别。链接文字（label）必须用它：label 里再出现 URL 时按普通文字，
+     * 否则「裸 URL 的 label 就是自己」会 appendInline ↔ appendLink 无限递归。
+     */
+    fun withoutLinks(): InlineCtx = InlineCtx(code, link, linksDisabled = true)
+}
+
+/** 链接外观与点击回调；[listener] 为 null 表示这份上下文不生成任何链接。 */
+private class LinkRule(val styles: TextLinkStyles, val listener: LinkInteractionListener?)
+
+/**
+ * 链接被点 → 交给宿主传进来的 open。
+ * 必须自己实现：LinkAnnotation.Url 的 listener 为空时 Compose 会退回 LocalUriHandler
+ * （startActivity 抛 ActivityNotFoundException 就是崩溃），这里永远不走那条路。
+ */
+private class UrlTap(private val open: (String) -> Unit) : LinkInteractionListener {
+    override fun onClick(link: LinkAnnotation) {
+        val url = (link as? LinkAnnotation.Url)?.url ?: return
+        open(url)
+    }
+}
+
+/** 主色 + 下划线；按下加一层主色底。不做过渡动画，系统「移除动画」无需特判。 */
+private fun linkRule(scheme: ColorScheme, onOpenUrl: ((String) -> Unit)?): LinkRule {
+    val base = SpanStyle(color = scheme.primary, textDecoration = TextDecoration.Underline)
+    return LinkRule(
+        styles = TextLinkStyles(
+            style = base,
+            pressedStyle = base.copy(background = scheme.primary.copy(alpha = 0.16f))
+        ),
+        listener = onOpenUrl?.let { UrlTap(it) }
+    )
+}
+
+private fun appendLink(
+    out: AnnotatedString.Builder,
+    label: String,
+    url: String,
+    style: SpanStyle,
+    ctx: InlineCtx
+) {
+    if (label.isEmpty()) return
+    // addLink 而不是 withLink：Builder.addLink(Url, start, end) 是稳定 API，
+    // 且先把 label 写进去再标区间，label 里全是样式标签（长度为 0）时不会留下空链接
+    val start = out.length
+    appendInline(out, label, style, ctx.withoutLinks())
+    val listener = ctx.link.listener ?: return
+    if (out.length > start) {
+        out.addLink(LinkAnnotation.Url(url, ctx.link.styles, listener), start, out.length)
+    }
+}
+
+/** [文字](https://…)：label 不含方括号与换行，url 不含空格与圆括号。 */
+private val LINK_MARKDOWN = Regex("""\[([^\[\]\n]{1,300})]\(\s*<?([^()\s<>]+)>?\s*\)""")
+
+/**
+ * 裸 URL：只吃 ASCII 的 URL 可见字符（RFC3986），所以遇到空格、中文、引号、
+ * 反引号、`*`、括号外的标点就停；粘在尾部的标点再由 [trimUrlTail] 还回正文。
+ */
+private val LINK_BARE = Regex("""https?://[A-Za-z0-9\-._~:/?#@!&()+,;=%\x24]+""", RegexOption.IGNORE_CASE)
+
+/** http(s) 链接吗（冒号后面确实有东西）。 */
+private fun isWebUrl(url: String): Boolean {
+    val lower = url.lowercase()
+    val prefix = when {
+        lower.startsWith("https://") -> 8
+        lower.startsWith("http://") -> 7
+        else -> return false
+    }
+    return url.length > prefix
+}
+
+/** i 处是裸链接吗：左邻不能是 ASCII 词/路径字符（xhttps://… 只是普通文字）。 */
+private fun startsWebUrl(src: String, i: Int): Boolean {
+    val head = src.regionMatches(i, "https://", 0, 8, ignoreCase = true) ||
+        src.regionMatches(i, "http://", 0, 7, ignoreCase = true)
+    if (!head) return false
+    if (i == 0) return true
+    val prev = src[i - 1]
+    val asciiWord = prev.code < 128 && (
+        prev.isLetterOrDigit() || prev == '/' || prev == '.' ||
+            prev == '_' || prev == '-' || prev == '@'
+        )
+    return !asciiWord
+}
+
+/** 中文标点收尾会被正则一起吞掉，这里退回去：正文一个字都不少。 */
+private const val URL_TAIL = ".,;:!?'\"`。，；：！？、）》」』】”’…"
+
+private fun trimUrlTail(raw: String): String {
+    var end = raw.length
+    while (end > 0) {
+        val c = raw[end - 1]
+        if (c in URL_TAIL) {
+            end--
+            continue
+        }
+        // 右括号只在括号没配对时才还回去（维基那种 …(xxx) 要保留）
+        if (c == ')' || c == ']') {
+            val open = if (c == ')') '(' else '['
+            val body = raw.substring(0, end)
+            if (body.count { it == open } < body.count { it == c }) {
+                end--
+                continue
+            }
+        }
+        break
+    }
+    return raw.substring(0, end)
+}
+

@@ -8,6 +8,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -37,6 +38,8 @@ fun StudyGoTheme(
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
+    // 板书手写体只在主题入口查一次资源表；缺字体自动退 Serif（见 SgFonts.board）
+    val boardFont = remember(context) { SgFonts.board(context) }
     val dynamicSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
     val scheme: ColorScheme = when (themeId) {
@@ -51,7 +54,10 @@ fun StudyGoTheme(
             }
     }
 
-    CompositionLocalProvider(LocalBoardColors provides boardPalette(boardPaletteId)) {
+    CompositionLocalProvider(
+        LocalBoardColors provides boardPalette(boardPaletteId),
+        LocalSgBoardFont provides boardFont
+    ) {
         MaterialTheme(
             colorScheme = scheme,
             typography = SgTypography,

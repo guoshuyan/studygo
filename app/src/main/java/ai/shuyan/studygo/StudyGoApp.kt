@@ -6,6 +6,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -54,6 +56,11 @@ import ai.shuyan.studygo.feature.profile.ProfileScreen
 import ai.shuyan.studygo.feature.settings.ProvidersScreen
 import ai.shuyan.studygo.feature.stats.StatsScreen
 import ai.shuyan.studygo.ui.design.SgBackdropGlow
+import ai.shuyan.studygo.ui.design.SgMotionPlus
+import ai.shuyan.studygo.ui.design.SgOverlayPage
+import ai.shuyan.studygo.ui.design.SgOverlayStack
+import ai.shuyan.studygo.ui.design.sgBlockInput
+import ai.shuyan.studygo.ui.design.sgReduceMotion
 import ai.shuyan.studygo.ui.icon.SgGlyph
 import ai.shuyan.studygo.ui.nav.SgBottomBar
 import ai.shuyan.studygo.ui.nav.SgTab
@@ -99,11 +106,19 @@ fun StudyGoApp(
     val chatState by chatViewModel.state.collectAsState()
     val bundle by store.bundle.collectAsState()
 
-    var showProviders by remember { mutableStateOf(false) }
+    // 整页 overlay 栈（服务商 / 提问记录 / 用量统计）：底部 tab 页永远在组合里，
+    // overlay 打开时被 scrim 盖住，滚动位置与输入内容都不会丢。
+    var overlays by remember { mutableStateOf(emptyList<SgOverlayPage>()) }
+    val reduceMotion = sgReduceMotion()
+    val pushOverlay: (SgOverlayPage) -> Unit = { overlays = overlays + it }
+    // 退层顺序：统计 / 提问记录 → 服务商（与 BackHandler 一致，服务商在开发者面板之前）
+    val popOverlay: () -> Unit = {
+        val order = listOf(SgOverlayPage.Stats, SgOverlayPage.QaHistory, SgOverlayPage.Providers)
+        val hit = order.firstOrNull { it in overlays } ?: overlays.lastOrNull()
+        if (hit != null) overlays = overlays.filterNot { it == hit }
+    }
     var showDebug by remember { mutableStateOf(false) }
     var showRenderLab by remember { mutableStateOf(false) }
-    var showQaHistory by remember { mutableStateOf(false) }
-    var showStats by remember { mutableStateOf(false) }
     var boardLessonId by remember { mutableStateOf<String?>(null) }
     var generatedPack by remember { mutableStateOf<LessonPack?>(null) }
     var generating by remember { mutableStateOf(false) }
@@ -131,28 +146,38 @@ fun StudyGoApp(
     ) {
         SgBackdropGlow()
 
-        if (showProviders) {
-            ProvidersScreen(
-                store = store,
-                onBack = { showProviders = false },
-                onChanged = { chatViewModel.refreshConfig() },
-                onToast = { toastState.show(it) }
-            )
-        } else {
+        // 底页永远在组合里（滚动位置、输入内容不丢）；overlay 打开时整层吃掉手势，
+        // 双保险：scrim 那层命中测试先到，这层再把手势消费掉，底下的列表既点不动也滑不动。
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (overlays.isEmpty()) Modifier else Modifier.sgBlockInput())
+        ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 AnimatedContent(
                     targetState = selectedTab,
                     transitionSpec = {
-                        val forward = targetState > initialState
-                        val enter = fadeIn(tween(SgMotion.FAST)) +
-                            slideInHorizontally(tween(SgMotion.STANDARD, easing = SgMotion.Enter)) {
-                                if (forward) it / 14 else -it / 14
-                            }
-                        val exit = fadeOut(tween(SgMotion.FAST)) +
-                            slideOutHorizontally(tween(SgMotion.STANDARD, easing = SgMotion.Exit)) {
-                                if (forward) -it / 14 else it / 14
-                            }
-                        enter togetherWith exit
+                        if (reduceMotion) {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        } else {
+                            // 方向感知：往右切 = 新页从右侧小幅推入，往左切相反
+                            val forward = targetState > initialState
+                            val enter = fadeIn(tween(SgMotionPlus.PAGE_IN_MS)) +
+                                slideInHorizontally(
+                                    animationSpec = tween(SgMotionPlus.PAGE_IN_MS, easing = SgMotion.Enter)
+                                ) { full ->
+                                    if (forward) full / SgMotionPlus.TAB_SLIDE_DIVISOR
+                                    else -full / SgMotionPlus.TAB_SLIDE_DIVISOR
+                                }
+                            val exit = fadeOut(tween(SgMotionPlus.EXIT_MS)) +
+                                slideOutHorizontally(
+                                    animationSpec = tween(SgMotionPlus.EXIT_MS, easing = SgMotion.Exit)
+                                ) { full ->
+                                    if (forward) -full / SgMotionPlus.TAB_SLIDE_DIVISOR
+                                    else full / SgMotionPlus.TAB_SLIDE_DIVISOR
+                                }
+                            enter togetherWith exit
+                        }
                     },
                     modifier = Modifier.weight(1f),
                     label = "tabContent"
@@ -164,7 +189,7 @@ fun StudyGoApp(
                             onStop = chatViewModel::stop,
                             onDismissError = chatViewModel::dismissError,
                             onOpenSettings = { onTabSelected(TAB_PROFILE) },
-                            onOpenProviders = { showProviders = true },
+                            onOpenProviders = { pushOverlay(SgOverlayPage.Providers) },
                             onNewSession = chatViewModel::newSession,
                             onSwitchSession = chatViewModel::switchSession,
                             onDeleteSession = chatViewModel::deleteSession,
@@ -252,16 +277,16 @@ fun StudyGoApp(
                                 chatViewModel.refreshConfig()
                                 toastState.show("已删除该人格")
                             },
-                            onOpenProviders = { showProviders = true },
+                            onOpenProviders = { pushOverlay(SgOverlayPage.Providers) },
                             onToggleDevMode = {
                                 prefs.devMode = !devMode
                                 devMode = prefs.devMode
                                 toastState.show(if (devMode) "开发者面板已开启" else "开发者面板已关闭")
                             },
                             onOpenDebug = { showDebug = true },
-                            onOpenQaHistory = { showQaHistory = true },
+                            onOpenQaHistory = { pushOverlay(SgOverlayPage.QaHistory) },
                             qaCount = boardQa.size,
-                            onOpenStats = { showStats = true },
+                            onOpenStats = { pushOverlay(SgOverlayPage.Stats) },
                             usageTotalTokens = usageItems.sumOf { it.totalTokens.toLong() }
                         )
                     }
@@ -275,6 +300,32 @@ fun StudyGoApp(
                         haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                         onTabSelected(tab)
                     }
+                )
+            }
+        }
+
+        // 整页 overlay：黑 32% scrim（拦截全部手势）+ 右侧推入的页面
+        SgOverlayStack(
+            top = overlays.lastOrNull(),
+            reduceMotion = reduceMotion,
+            modifier = Modifier.fillMaxSize()
+        ) { page ->
+            when (page) {
+                SgOverlayPage.Providers -> ProvidersScreen(
+                    store = store,
+                    onBack = popOverlay,
+                    onChanged = { chatViewModel.refreshConfig() },
+                    onToast = { toastState.show(it) }
+                )
+
+                SgOverlayPage.QaHistory -> QaHistoryScreen(
+                    qaStore = qaStore,
+                    onBack = popOverlay
+                )
+
+                SgOverlayPage.Stats -> StatsScreen(
+                    usageStore = usageStore,
+                    onBack = popOverlay
                 )
             }
         }
@@ -327,10 +378,12 @@ fun StudyGoApp(
         )
     }
 
-    // 返回键：逐层退（黑板 → 设置页 → 子 tab → 退出应用）
+    // 返回键逐层退。整页 overlay 退层交给页面自带的 BackHandler（服务商页内部还有 detail 一层，
+    // 这里抢会跳过它），所以本层的 enabled 在 overlay 打开时整体让位；顺序由此固定：
+    // 统计/提问记录 → 服务商 → 开发者面板/渲染自检 → 子 tab → 退出应用。
     androidx.activity.compose.BackHandler(
-        enabled = boardLessonId != null || generatedPack != null || showDebug || showRenderLab ||
-            showQaHistory || showStats || selectedTab != TAB_ASK
+        enabled = boardLessonId != null || generatedPack != null ||
+            (overlays.isEmpty() && (showRenderLab || showDebug || selectedTab != TAB_ASK))
     ) {
         when {
             boardLessonId != null || generatedPack != null -> {
@@ -339,20 +392,10 @@ fun StudyGoApp(
                 generatedPack = null
             }
 
-            showStats -> showStats = false
-            showQaHistory -> showQaHistory = false
             showRenderLab -> showRenderLab = false
             showDebug -> showDebug = false
             else -> onTabSelected(TAB_ASK)
         }
-    }
-
-    if (showQaHistory) {
-        QaHistoryScreen(qaStore = qaStore, onBack = { showQaHistory = false })
-    }
-
-    if (showStats) {
-        StatsScreen(usageStore = usageStore, onBack = { showStats = false })
     }
 
     if (showRenderLab) {
